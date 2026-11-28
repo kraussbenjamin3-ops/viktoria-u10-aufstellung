@@ -538,17 +538,17 @@ const bulletList=(arr,x,y,w,size=8,maxH=50)=>putMarked(arr.map(i=>(i.bullet?'% '
    for(let pi=0;pi<ph.length&&pi<6;pi++){
     let p=ph[pi]||null;doc.addPage();let exIds=p?.exerciseIds||[],ex=exIds.map(id=>state.exercises.find(e=>String(e.id)===String(id))||p?.exerciseSnapshots?.[id]).filter(Boolean);pageTitle('ÜBUNGSDETAIL '+(pi+1),s?(s.name||'Training')+' · '+clean(ex[0]?.name||p?.name||('Phase '+(pi+1))):'Training '+(si+1)+' · Phase '+(pi+1),s?.tech||'—',s?.tactic||'—');try{const phaseDay=s?.date?new Date(s.date+'T12:00:00').toLocaleDateString('de-DE',{weekday:'long'}):'Training';doc.setFont('helvetica','bold');doc.setFontSize(12);doc.setTextColor(...C.red);doc.text(phaseDay.toUpperCase(),W-14,13,{align:'right'});}catch(e){}
     const exPrinciples=p?.principles||'';
-    card(10,47,277,32,'ÜBUNGSPRINZIPIEN');
+    card(10,27,277,52,'ÜBUNGSPRINZIPIEN');bulletList(principles(exPrinciples),15,43,265,7.2,38);
     bulletList(principles(exPrinciples),15,60,265,6.7,18);
     const combined=(fields)=>ex.map(e=>{let v=fields.map(f=>e[f]).find(v=>v&&String(v).trim());return v||'';}).filter(Boolean).join('\n\n')||'—';
-    card(10,89,77,46,'ABLAUF');putMarked(combined(['description','setup','ablauf']),15,101,67,7.2,33);
-    card(10,139,77,52,'VARIANTEN');putMarked(combined(['variants','variations']),15,151,67,7.2,38);
-    card(210,89,77,43,'COACHING OFF');put(combined(['coachingOff','coaching','offensiveCoaching']),215,107,67,6.2,30);
-    card(210,136,77,43,'COACHING DEF');put(combined(['coachingDef','defensiveCoaching']),215,154,67,6.2,30);
-    card(210,183,77,26,'COACHING/ORG.');let phaseOrg=Object.entries(p?.coachingAssignments||{}).filter(([role,coach])=>coach&&String(coach).trim()&&String(coach).trim()!=='—').map(([role,coach])=>`${role}: ${coach}`).join(' · ');if(phaseOrg)put(phaseOrg,215,197,67,6,10);
-    card(91,89,114,102,'ÜBUNGSBILD');
+    card(10,75,77,46,'ABLAUF');putMarked(combined(['description','setup','ablauf']),15,87,67,7.2,33);
+    card(10,125,77,52,'VARIANTEN');putMarked(combined(['variants','variations']),15,137,67,7.2,38);
+    card(210,75,77,43,'COACHING OFF');put(combined(['coachingOff','coaching','offensiveCoaching']),215,93,67,6.2,30);
+    card(210,122,77,43,'COACHING DEF');put(combined(['coachingDef','defensiveCoaching']),215,140,67,6.2,30);
+    card(210,169,77,26,'COACHING/ORG.');let phaseOrg=Object.entries(p?.coachingAssignments||{}).filter(([role,coach])=>coach&&String(coach).trim()&&String(coach).trim()!=='—').map(([role,coach])=>`${role}: ${coach}`).join(' · ');if(phaseOrg)put(phaseOrg,215,183,67,6,10);
+    card(91,75,114,102,'ÜBUNGSBILD');
     const exerciseName=ex.map(e=>e.name||'').filter(Boolean).join(' · ')||p?.name||'Nicht belegt';
-    doc.setFont('helvetica','bold');doc.setTextColor(...C.white);doc.setFontSize(8.5);doc.text(doc.splitTextToSize(clean(exerciseName),104),148,98,{align:'center',maxWidth:104});
+    doc.setFont('helvetica','bold');doc.setTextColor(...C.white);doc.setFontSize(8.5);doc.text(doc.splitTextToSize(clean(exerciseName),104),148,84,{align:'center',maxWidth:104});
     let image=ex.flatMap(e=>{let a=e.images||e.image||e.picture||e.imageData||e.photo||[];return Array.isArray(a)?a:[a];}).find(v=>typeof v==='string'&&(v.startsWith('data:image/')||v.startsWith('data:')));
     if(image){try{let fmt=image.includes('image/jpeg')?'JPEG':image.includes('image/webp')?'WEBP':'PNG',props=doc.getImageProperties(image),ratio=props.width/props.height,boxW=104,boxH=78,w=boxW,h=boxH;if(ratio>boxW/boxH){h=boxW/ratio;}else{w=boxH*ratio;}doc.addImage(image,fmt,96+(boxW-w)/2,93+(boxH-h)/2,w,h,'','FAST');}catch(err){put('Bild konnte nicht eingebettet werden.',96,112,104,8,20);}}else put('Kein gespeichertes Übungsbild',96,112,104,8,20);
     doc.setFont('helvetica','bold');doc.setFontSize(8);doc.setTextColor(...C.white);doc.text((p?.players||'—')+' Spieler · '+(+p?.duration||0)+' min',148,165,{align:'center'});
