@@ -480,10 +480,11 @@ async function weekPdfExportNew(k){
       lines.forEach((line,i)=>flat.push({text:line,indent:i===0?indent:0,bullet:row.bullet&&i===0}));
       flat.push({gap:true});
     }
-    const capacity=Math.max(1,Math.floor(maxH/lineH));
-    // Balance line chunks between columns; blank separators are lightweight.
-    let cleanFlat=flat.filter(a=>!a.gap),split=Math.ceil(cleanFlat.length/2),cols=[cleanFlat.slice(0,split),cleanFlat.slice(split)];
-    if(cols.some(c=>c.length>capacity))return null;
+    // Erst die linke Spalte möglichst vollständig nutzen, dann rechts fortsetzen.
+    // Eine Zeile Abstand zum unteren Feldrand bleibt stets frei.
+    const capacity=Math.max(1,Math.floor(maxH/lineH)-1);
+    let cleanFlat=flat.filter(a=>!a.gap),cols=[cleanFlat.slice(0,capacity),cleanFlat.slice(capacity)];
+    if(cols[1].length>capacity)return null;
     return {cols,cw,lineH,trialFs,capacity};
   };
   while(fs>=4.5&&!chosen){chosen=build(fs);if(!chosen)fs=Math.max(4.5,fs-.25);if(fs===4.5&&!chosen)break;}
