@@ -377,6 +377,23 @@ function matchDetail(id){let m=state.matches.find(x=>x.id===id);if(!m)return;if(
    const panel=root.querySelector('[data-detail-panel="'+tab+'"]');
    if(panel){panel.hidden=false;panel.style.display='block';}
  };
+
+ // View/edit mode for match sections: info, result and players default to read-only.
+ window.matchDetailEditingTabs=window.matchDetailEditingTabs||{};
+ const editState=window.matchDetailEditingTabs[id]||{};
+ ['info','result','players'].forEach(tab=>{
+   const panel=detailRoot.querySelector('[data-detail-panel="'+tab+'"]'); if(!panel)return;
+   const editing=!!editState[tab];
+   panel.querySelectorAll('input,select,textarea').forEach(n=>{if(n.type==='file'){n.disabled=!editing;return;} n.disabled=!editing;});
+   panel.querySelectorAll('button').forEach(b=>{b.style.display=editing?'':'none';});
+   const heading=panel.querySelector('h2'); if(heading){
+     const wrap=heading.parentElement; wrap.style.display='flex';wrap.style.alignItems='center';wrap.style.justifyContent='space-between';
+     let btn=wrap.querySelector('[data-view-edit-toggle]');if(!btn){btn=document.createElement('button');btn.type='button';btn.className='small';btn.setAttribute('data-view-edit-toggle','');wrap.appendChild(btn);}
+     btn.textContent=editing?'✓ Fertig':'✏️';btn.title=editing?'Bearbeitungsmodus schließen':'Bearbeiten';btn.style.display='';
+     btn.onclick=()=>{window.matchDetailEditingTabs[id]=window.matchDetailEditingTabs[id]||{};window.matchDetailEditingTabs[id][tab]=!window.matchDetailEditingTabs[id][tab];matchDetail(id);};
+   }
+ });
+
  detailRoot.querySelectorAll('[data-detail-tab]').forEach(btn=>{btn.onclick=(ev)=>{ev.preventDefault();ev.stopPropagation();window.activateMatchDetailTab(btn.getAttribute('data-detail-tab'));};});
  detailRoot.querySelectorAll('[data-detail-panel]').forEach(panel=>{panel.hidden=true;panel.style.display='none';});
  window.activateMatchDetailTab(currentTab);
@@ -396,7 +413,7 @@ async function saveMatchSection(id,tab){
  }else if(tab==='result'){
   Object.assign(m,f);m.teamResults=m.teamResults||{};let scoreA=readScore(panel,'resultA'),scoreB=readScore(panel,'resultB');m.result=scoreA;m.teamResults.A={...(m.teamResults.A||{}),result:scoreA,duration:f.durationA||'',sections:(m.teamResults.A?.sections||m.sectionsData||[])};m.teamResults.B={...(m.teamResults.B||{}),result:scoreB,duration:f.durationB||'',sections:(m.teamResults.B?.sections||[])};let n=Math.max(1,Math.min(12,+m.sections||m.sectionsData?.length||5)),sd=[];for(let i=0;i<n;i++)sd.push({duration:'',result:readScore(panel,'sd'+i),notes:panel.querySelector('[name="sd'+i+'_notes"]')?.value||''});m.sections=n;m.sectionsData=sd;m.teamResults.A.sections=sd;let sb=[];for(let i=0;i<n;i++)sb.push({duration:'',result:readScore(panel,'sb'+i),notes:panel.querySelector('[name="sb'+i+'_notes"]')?.value||''});m.teamResults.B.sections=sb;
  }else if(tab==='team')Object.assign(m,f);
- save();if(tab==='team')window.matchAnalysisEditing=null;window.matchDetailTab=tab;matchDetail(id);alert(tab==='info'?'Spielinformationen gespeichert.':tab==='result'?'Ergebnis, Spielzeit und Spielabschnitte gespeichert.':tab==='team'?'Mannschaftsanalyse gespeichert.':'Daten gespeichert.');
+ save();if(tab==='team')window.matchAnalysisEditing=null;window.matchDetailEditingTabs=window.matchDetailEditingTabs||{};if(window.matchDetailEditingTabs[id])window.matchDetailEditingTabs[id][tab]=false;window.matchDetailTab=tab;matchDetail(id);alert(tab==='info'?'Spielinformationen gespeichert.':tab==='result'?'Ergebnis, Spielzeit und Spielabschnitte gespeichert.':tab==='team'?'Mannschaftsanalyse gespeichert.':'Daten gespeichert.');
 }
 function saveMatchReview(id){let m=state.matches.find(x=>x.id===id);if(!m)return;let root=el('matches');if(!root)return;['missionSuccess','missionChallenge','missionReflection'].forEach(k=>{let node=root.querySelector('[name="'+k+'"]');if(node)m[k]=node.value;});
  // Vor dem Neurendern auch nicht separat gespeicherte Abschnittseingaben sichern.
