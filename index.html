@@ -62,6 +62,12 @@ html{scroll-behavior:smooth} body{overflow-x:hidden} .app{width:100%;padding:cla
 #team>.grid>.card{min-width:0;max-width:none;width:100%;box-sizing:border-box}
 @media (min-width:761px){#team>.grid>.card.span12{grid-column:1/-1}}
 @media (min-width:761px) and (max-width:1100px){#team>.grid{grid-template-columns:repeat(12,minmax(0,1fr));width:100%}#team>.grid>.card.span12{grid-column:1/-1}}
+
+/* Korrektur Mannschaft & Punkte: inneres Inhalts-Grid muss die komplette
+   Breite des äußeren 12-Spalten-Grids belegen (Tablet/Desktop). */
+#team>.grid>div.grid{grid-column:1 / -1 !important;width:100% !important;max-width:100% !important;min-width:0 !important;}
+#team>.grid>div.grid>.card{min-width:0 !important;max-width:100% !important;}
+
 </style><link rel="manifest" href="manifest.json"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png"><meta name="theme-color" content="#a80012">
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <style>/* dauerhaft stabil: Wochenkapitäne und Prinzipien */
