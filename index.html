@@ -63,11 +63,52 @@ html{scroll-behavior:smooth} body{overflow-x:hidden} .app{width:100%;padding:cla
 @media (min-width:761px){#team>.grid>.card.span12{grid-column:1/-1}}
 @media (min-width:761px) and (max-width:1100px){#team>.grid{grid-template-columns:repeat(12,minmax(0,1fr));width:100%}#team>.grid>.card.span12{grid-column:1/-1}}
 
-/* Korrektur Mannschaft & Punkte: inneres Inhalts-Grid muss die komplette
-   Breite des äußeren 12-Spalten-Grids belegen (Tablet/Desktop). */
-#team>.grid>div.grid{grid-column:1 / -1 !important;width:100% !important;max-width:100% !important;min-width:0 !important;}
-#team>.grid>div.grid>.card{min-width:0 !important;max-width:100% !important;}
 
+/* Tablet-wide layout normalization: prevent grid child forms from collapsing to one grid track */
+@media (min-width: 761px) {
+  .section,
+  .section.active {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+  }
+  /* A form directly inside a 12-column grid is itself a grid item.
+     Without spanning all tracks, its full-width detail cards collapse into one narrow track. */
+  .grid > form {
+    grid-column: 1 / -1 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+  }
+  .grid > form > .card,
+  .grid > form > .grid,
+  .grid > form .match-detail-panel {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+  }
+  #matches,
+  #team {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+  }
+  #matches > .grid {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    grid-template-columns: repeat(12, minmax(0, 1fr)) !important;
+  }
+  #matches > .grid > form {
+    grid-column: 1 / -1 !important;
+  }
+  #matches .match-detail-panel {
+    grid-column: 1 / -1 !important;
+  }
+}
 </style><link rel="manifest" href="manifest.json"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png"><meta name="theme-color" content="#a80012">
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <style>/* dauerhaft stabil: Wochenkapitäne und Prinzipien */
