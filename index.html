@@ -156,7 +156,7 @@ function dashboardCaptainName(w){let raw=w.captainId??w.captain??'';if(!raw)retu
 function dashboardTalentNames(w){let arr=Array.isArray(w.talentIds)?w.talentIds:(Array.isArray(w.talent)?w.talent:[]);return arr.map(x=>playerById(x)?.name||state.players.find(p=>p.name===x)?.name||String(x)).filter(Boolean).join(', ');}
 function monthKey(d=today){return d.toISOString().slice(0,7)}
 function monthLeader(){let led=state.trainingPointsLedger||[],m=monthKey(),sum={};led.filter(x=>x.date?.slice(0,7)===m).forEach(x=>{let p=state.players.find(p=>p.id===x.playerId);if(p)sum[p.name]=(sum[p.name]||0)+(+x.points||0)});if(Object.keys(sum).length){let sorted=Object.entries(sum).sort((a,b)=>b[1]-a[1]);return `${sorted[0][0]} (${sorted[0][1]})`}let old=state.points[m]||{},sorted=Object.entries(old).sort((a,b)=>b[1]-a[1]);return sorted.length?`${sorted[0][0]} (${sorted[0][1]})`:'Noch keine Punkte'}
-const sessionFocusList=()=>[...(state.settings.trainingFocuses||focusOptions)];
+const sessionFocusList=()=>[...new Set([...(state.settings.trainingFocuses||focusOptions),'Intensität'])];
 function training(){
  const sorted=[...state.sessions].sort((a,b)=>(a.date||'').localeCompare(b.date||''));
  const upcoming=sorted.filter(s=>s.date>=iso(today)&&s.status!=='Archiviert');
