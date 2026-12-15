@@ -133,14 +133,21 @@ async function vkAuthReady(){
  if(!window.supabase?.createClient){vkAuthMessage('Anmeldedienst konnte nicht geladen werden. Bitte Seite neu laden.',true);return;}
  if(VK_SUPABASE_PUBLISHABLE_KEY.startsWith('HIER_')){vkAuthMessage('Einrichtung noch nicht abgeschlossen: Supabase Publishable Key fehlt in der Testdatei.',true);return;}
  vkSupabase=window.supabase.createClient(VK_SUPABASE_URL,VK_SUPABASE_PUBLISHABLE_KEY,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
- // Listener vor getSession registrieren, damit der PASSWORD_RECOVERY-Event sicher erkannt wird.
+ // Passwort- und Einladungslinks müssen im Passwortformular bleiben.
+ // Supabase kann parallel SIGNED_IN/INITIAL_SESSION auslösen; diese Events dürfen
+ // während des Passwort-Setups nicht zur normalen App-Ansicht wechseln.
+ function vkAuthLinkType(){
+  const rawHash=location.hash.startsWith('#')?location.hash.slice(1):location.hash;
+  return new URLSearchParams(rawHash).get('type')||new URLSearchParams(location.search).get('type')||'';
+ }
+ function vkIsPasswordSetupLink(){const type=vkAuthLinkType();return type==='recovery'||type==='invite';}
  vkSupabase.auth.onAuthStateChange((event,nextSession)=>{
-  if(event==='PASSWORD_RECOVERY'){vkShowPasswordUpdate();return;}
+  if(event==='PASSWORD_RECOVERY'||vkIsPasswordSetupLink()){vkShowPasswordUpdate();return;}
   if(event==='SIGNED_OUT'){vkShowLogin('Bitte mit deinem Trainerkonto anmelden.');return;}
-  if(event==='SIGNED_IN'||event==='TOKEN_REFRESHED'||event==='INITIAL_SESSION')setTimeout(()=>vkHandleSession(nextSession),0);
+  if(event==='SIGNED_IN'||event==='TOKEN_REFRESHED'||event==='INITIAL_SESSION')setTimeout(()=>{if(!vkIsPasswordSetupLink())vkHandleSession(nextSession);},0);
  });
  const {data:{session},error}=await vkSupabase.auth.getSession();if(error){vkAuthMessage('Supabase-Verbindung: '+error.message,true);return;}
- if(location.hash.includes('type=recovery')){vkShowPasswordUpdate();return;}
+ if(vkIsPasswordSetupLink()){vkShowPasswordUpdate();return;}
  await vkHandleSession(session);
 }
 // Frontend-Berechtigungsprüfung für schreibende UI-Aktionen. Datenbank-RLS muss diese Rechte zusätzlich serverseitig absichern.
