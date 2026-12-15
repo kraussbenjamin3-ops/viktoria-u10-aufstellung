@@ -1211,38 +1211,61 @@ async function vkWaitForImportCloudSync(timeoutMs=20000){
  if(unsynced.length)return {ok:false,reason:'Noch nicht vollständig in der Cloud angekommen: '+unsynced.map(c=>c.type).join(', ')+'. Bitte Synchronisierungsstatus und Bereichsrechte prüfen.'};
  return {ok:true};
 }
+function vkImportStatus(message,detail=''){
+ let box=document.getElementById('vk-import-status');
+ if(!box){
+  box=document.createElement('div');box.id='vk-import-status';
+  box.style.cssText='position:fixed;z-index:100001;inset:0;background:rgba(0,0,0,.78);display:flex;align-items:center;justify-content:center;padding:18px';
+  const panel=document.createElement('div');panel.id='vk-import-status-panel';
+  panel.style.cssText='width:min(520px,100%);background:#191919;border:1px solid #d71920;border-radius:14px;padding:20px;color:#fff;box-shadow:0 12px 40px #0009';
+  const heading=document.createElement('h2');heading.textContent='Datenimport';heading.style.cssText='margin:0 0 12px;color:#fff';
+  const status=document.createElement('div');status.id='vk-import-status-message';status.style.cssText='font-weight:700;line-height:1.45';
+  const info=document.createElement('p');info.id='vk-import-status-detail';info.style.cssText='margin:10px 0 0;color:#ccc;line-height:1.45;white-space:pre-wrap';
+  const close=document.createElement('button');close.id='vk-import-status-close';close.textContent='Schließen';close.style.cssText='display:none;margin-top:18px;padding:11px 18px;background:#d71920;color:#fff;border:0;border-radius:8px;font-weight:700';close.onclick=()=>box.remove();
+  panel.append(heading,status,info,close);box.append(panel);document.body.append(box);
+ }
+ const status=box.querySelector('#vk-import-status-message'),info=box.querySelector('#vk-import-status-detail'),close=box.querySelector('#vk-import-status-close');
+ status.textContent=message;info.textContent=detail;close.style.display=/abgeschlossen|fehlgeschlagen|nicht vollständig|lokal übernommen/i.test(message)?'inline-block':'none';
+}
 function importData(e){
  const input=e.target;const f=input.files?.[0];if(!f)return;
- showToast('Importdatei wird gelesen …');
+ vkImportStatus('Importdatei wird gelesen …','Bitte das Fenster geöffnet lassen.');
  (async()=>{
+  let previous=null;
   try{
    const t=await f.text();
    const incoming=JSON.parse(t);
    if(!incoming||!Array.isArray(incoming.players)||!Array.isArray(incoming.exercises)||!Array.isArray(incoming.sessions)||!Array.isArray(incoming.matches))throw new Error('Pflichtdaten fehlen oder die JSON-Datei hat ein unbekanntes Format.');
-   showToast('Datei geprüft. Bitte den Import bestätigen.');
+   vkImportStatus('Datei geprüft – Bestätigung erforderlich.',incoming.players.length+' Spieler · '+incoming.exercises.length+' Übungen · '+incoming.sessions.length+' Trainings · '+incoming.matches.length+' Spiele');
    appConfirm('Importdaten geprüft: '+incoming.players.length+' Spieler, '+incoming.exercises.length+' Übungen, '+incoming.sessions.length+' Trainings, '+incoming.matches.length+' Spiele.\n\nAktuellen Zustand vorher sichern und Import vollständig übernehmen?',async()=>{
-    const previous=JSON.parse(JSON.stringify(state));
-    showToast('Import läuft: Daten werden lokal gespeichert …');
     try{
-     await vkPutState(previous);
+     vkImportStatus('Schritt 1 von 4: Bisherigen Datenstand sichern …','Der vorhandene Datenstand bleibt im Arbeitsspeicher erhalten, bis der Import geprüft wurde.');
+     previous=JSON.parse(JSON.stringify(state));
+     await new Promise(resolve=>requestAnimationFrame(()=>resolve()));
+     vkImportStatus('Schritt 2 von 4: Importdaten lokal speichern …','Die Daten werden in der lokalen Datenbank dieses Geräts gespeichert.');
      state=JSON.parse(JSON.stringify(incoming));
      await vkPutState(state);
      const saved=await vkGetState();
-     if(saved.exercises?.length!==incoming.exercises.length||saved.matches?.length!==incoming.matches.length||saved.sessions?.length!==incoming.sessions.length||saved.players?.length!==incoming.players.length)throw new Error('Speicherprüfung fehlgeschlagen.');
+     if(saved.exercises?.length!==incoming.exercises.length||saved.matches?.length!==incoming.matches.length||saved.sessions?.length!==incoming.sessions.length||saved.players?.length!==incoming.players.length)throw new Error('Lokale Speicherprüfung fehlgeschlagen: Die gespeicherten Datensätze stimmen nicht mit der Importdatei überein.');
+     vkImportStatus('Schritt 3 von 4: App-Daten aktualisieren …','Die importierten Inhalte werden in der App angezeigt.');
+     await new Promise(resolve=>requestAnimationFrame(()=>resolve()));
      renderAll();
-     showToast('Import gespeichert. Cloud-Synchronisierung wird gestartet …');
-     const cloud=await vkWaitForImportCloudSync();
-     if(cloud.ok){showToast('Import erfolgreich: Daten wurden mit Supabase synchronisiert.');alert('Import vollständig übernommen und mit Supabase synchronisiert. Die anderen Geräte können die Daten jetzt abrufen.');}
-     else{showToast('Import lokal gespeichert – Cloud-Synchronisierung noch offen.');alert('Import lokal erfolgreich übernommen. Cloud-Synchronisierung noch nicht bestätigt.\n\n'+cloud.reason+'\n\nDie importierten Daten bleiben auf diesem Gerät erhalten.');}
+     vkImportStatus('Schritt 4 von 4: Cloud-Synchronisierung läuft …','Bitte warten. Erst nach bestätigter Übertragung sind die Daten auf Gerät 2 verfügbar.');
+     const cloud=await vkWaitForImportCloudSync(60000);
+     if(cloud.ok){vkImportStatus('Import vollständig abgeschlossen.','Die Daten wurden lokal gespeichert und die Cloud-Synchronisierung wurde bestätigt. Gerät 2 kann sie jetzt abrufen.');alert('Import vollständig übernommen und mit Supabase synchronisiert. Die anderen Geräte können die Daten jetzt abrufen.');}
+     else{vkImportStatus('Import lokal übernommen – Cloud-Synchronisierung nicht bestätigt.',cloud.reason+'\n\nDie Daten sind auf diesem Gerät gespeichert. Auf Gerät 2 sind sie noch nicht bestätigt angekommen.');alert('Import lokal erfolgreich übernommen. Cloud-Synchronisierung noch nicht bestätigt.\n\n'+cloud.reason+'\n\nDie importierten Daten bleiben auf diesem Gerät erhalten.');}
     }catch(err){
-     state=previous;
-     try{await vkPutState(previous)}catch{}
-     showToast('Import fehlgeschlagen – vorheriger Stand wiederhergestellt.');
-     alert('Import abgebrochen; vorheriger Stand wiederhergestellt.\n'+(err.message||err));
+     if(previous){state=previous;try{await vkPutState(previous)}catch(restoreError){console.error('Wiederherstellung des vorherigen Datenstands fehlgeschlagen',restoreError)}}
+     console.error('Datenimport fehlgeschlagen',err);
+     vkImportStatus('Import fehlgeschlagen.',(err.message||String(err))+'\n\nDer vorherige Datenstand wurde – soweit möglich – wiederhergestellt.');
+     alert('Import abgebrochen.\n'+(err.message||err));
     }
    });
-  }catch(err){showToast('Importdatei konnte nicht gelesen werden.');alert('Datei konnte nicht gelesen oder geprüft werden: '+(err.message||err));}
-  finally{input.value='';}
+  }catch(err){
+   console.error('Importdatei konnte nicht gelesen werden',err);
+   vkImportStatus('Import fehlgeschlagen.',err.message||String(err));
+   alert('Datei konnte nicht gelesen oder geprüft werden: '+(err.message||err));
+  }finally{input.value='';}
  })();
 }
 function demoData(){appConfirm('Beispielspieler und Testinhalte hinzufügen?',()=>{['Spieler 1','Spieler 2','Spieler 3','Spieler 4','Spieler 5','Spieler 6'].forEach((n,i)=>{if(!state.players.some(p=>p.name===n))state.players.push({id:uid(),name:n,number:i+1})});state.exercises.push({id:uid(),name:'Ballmastery im Quadrat',category:'Warmup',duration:15,players:1,description:'Jeder Spieler mit Ball, verschiedene Ballmastery-Aufgaben.',coaching:'Kopf oben, freie Räume erkennen, Tempowechsel.',variants:'Ballrolle, Finten, Jonglier-Challenge.'});state.sessions.push({id:uid(),name:'Technik & Spielintelligenz',date:iso(today),time:'17:00',tech:'Dribbling',tactic:'1vs1',goal:'Mutig Lösungen finden'});state.tasks.push({id:uid(),title:'Trainingsmaterial vorbereiten',priority:'Normal',due:iso(today),done:false});save()})}
