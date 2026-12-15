@@ -114,7 +114,7 @@ const modules=[['dashboard','Cockpit'],['lineup','Aufstellung'],['training','Tra
 // Supabase-Anmeldung: nur Publishable Key im Browser verwenden, niemals Secret-/Service-Role-Key.
 const VK_SUPABASE_URL='https://pkbyjnncgolsquixdasc.supabase.co';
 const VK_SUPABASE_PUBLISHABLE_KEY='sb_publishable_PzIvsFY_3IVatJhUXao17Q_IhLzdBsU';
-let vkSupabase=null, vkCurrentUser=null, vkCurrentMembership=null, vkAreaPermissions=[];
+let vkSupabase=null, vkCurrentUser=null, vkCurrentMembership=null, vkAreaPermissions=[], vkPasswordSetupActive=false;
 function vkAuthMessage(message,isError=false){const el=document.getElementById('vkAuthMsg');if(el){el.textContent=message;el.style.color=isError?'#ff8b8b':'#ffd98a';}}
 function vkShowApp(user,membership,permissions){vkCurrentUser=user;vkCurrentMembership=membership;vkAreaPermissions=permissions||[];document.body.classList.remove('vk-auth-locked');document.getElementById('vkAuthGate').style.display='none';const bar=document.getElementById('vkAuthUserBar');bar.style.display='flex';document.getElementById('vkAuthIdentity').textContent=user.email||'Angemeldet';document.getElementById('vkAuthRole').textContent=membership.role==='admin'?'Administrator':'Trainer';document.getElementById('vkOpenAdminRights').style.display=membership.role==='admin'?'inline-block':'none';window.vkAuth={user,membership,permissions:vkAreaPermissions};if(typeof nav==='function')nav();if(typeof settings==='function')settings();vkApplyAreaAccess();const conflictAdmin=document.getElementById('vkCloudConflictAdmin');if(conflictAdmin)conflictAdmin.style.display=membership.role==='admin'?'block':'none';vkStartCloudSyncLoop();setTimeout(()=>vkStartCloudSync(false),1200);}
 function vkShowLogin(message='Bitte anmelden.'){
@@ -141,13 +141,16 @@ async function vkAuthReady(){
   return new URLSearchParams(rawHash).get('type')||new URLSearchParams(location.search).get('type')||'';
  }
  function vkIsPasswordSetupLink(){const type=vkAuthLinkType();return type==='recovery'||type==='invite';}
+ vkPasswordSetupActive=vkIsPasswordSetupLink();
  vkSupabase.auth.onAuthStateChange((event,nextSession)=>{
-  if(event==='PASSWORD_RECOVERY'||vkIsPasswordSetupLink()){vkShowPasswordUpdate();return;}
+  if(event==='PASSWORD_RECOVERY'||vkIsPasswordSetupLink())vkPasswordSetupActive=true;
+  if(vkPasswordSetupActive){vkShowPasswordUpdate();return;}
   if(event==='SIGNED_OUT'){vkShowLogin('Bitte mit deinem Trainerkonto anmelden.');return;}
   if(event==='SIGNED_IN'||event==='TOKEN_REFRESHED'||event==='INITIAL_SESSION')setTimeout(()=>{if(!vkIsPasswordSetupLink())vkHandleSession(nextSession);},0);
  });
  const {data:{session},error}=await vkSupabase.auth.getSession();if(error){vkAuthMessage('Supabase-Verbindung: '+error.message,true);return;}
- if(vkIsPasswordSetupLink()){vkShowPasswordUpdate();return;}
+ if(vkIsPasswordSetupLink())vkPasswordSetupActive=true;
+ if(vkPasswordSetupActive){vkShowPasswordUpdate();return;}
  await vkHandleSession(session);
 }
 // Frontend-Berechtigungsprüfung für schreibende UI-Aktionen. Datenbank-RLS muss diese Rechte zusätzlich serverseitig absichern.
@@ -169,10 +172,10 @@ document.addEventListener('DOMContentLoaded',()=>{
   const a=document.getElementById('vkNewPassword').value,b=document.getElementById('vkNewPasswordConfirm').value,btn=document.getElementById('vkSaveNewPassword');
   if(a.length<8){vkAuthMessage('Das Passwort muss mindestens 8 Zeichen lang sein.',true);return;}if(a!==b){vkAuthMessage('Die beiden Passwörter stimmen nicht überein.',true);return;}
   btn.disabled=true;btn.textContent='Wird gespeichert …';vkAuthMessage('Neues Passwort wird gespeichert …');
-  try{const {data,error}=await vkSupabase.auth.updateUser({password:a});if(error)throw error;document.getElementById('vkNewPassword').value='';document.getElementById('vkNewPasswordConfirm').value='';history.replaceState(null,'',location.pathname+location.search);await vkHandleSession(data.user?{user:data.user}:null);vkAuthMessage('Passwort wurde geändert. Du bist angemeldet.');}
+  try{const {data,error}=await vkSupabase.auth.updateUser({password:a});if(error)throw error;document.getElementById('vkNewPassword').value='';document.getElementById('vkNewPasswordConfirm').value='';history.replaceState(null,'',location.pathname+location.search);vkPasswordSetupActive=false;await vkHandleSession(data.user?{user:data.user}:null);vkAuthMessage('Passwort wurde geändert. Du bist angemeldet.');}
   catch(err){vkAuthMessage(err.message||'Passwort konnte nicht geändert werden.',true);}finally{btn.disabled=false;btn.textContent='Neues Passwort speichern';}
  });
- document.getElementById('vkCancelReset').addEventListener('click',async()=>{if(vkSupabase)await vkSupabase.auth.signOut();history.replaceState(null,'',location.pathname+location.search);vkShowLogin('Bitte melde dich mit deinem neuen Passwort an.');});
+ document.getElementById('vkCancelReset').addEventListener('click',async()=>{vkPasswordSetupActive=false;if(vkSupabase)await vkSupabase.auth.signOut();history.replaceState(null,'',location.pathname+location.search);vkShowLogin('Bitte melde dich mit deinem neuen Passwort an.');});
  vkAuthReady().catch(err=>vkAuthMessage(err.message||'Initialisierung fehlgeschlagen.',true));
 });
 let vkAdminAreas=[],vkAdminMembers=[],vkSelectedRights={};
