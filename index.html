@@ -1212,32 +1212,38 @@ async function vkWaitForImportCloudSync(timeoutMs=20000){
  return {ok:true};
 }
 function importData(e){
- const f=e.target.files?.[0];if(!f)return;
- f.text().then(t=>{
+ const input=e.target;const f=input.files?.[0];if(!f)return;
+ showToast('Importdatei wird gelesen …');
+ (async()=>{
   try{
+   const t=await f.text();
    const incoming=JSON.parse(t);
-   if(!incoming||!Array.isArray(incoming.players)||!Array.isArray(incoming.exercises)||!Array.isArray(incoming.sessions)||!Array.isArray(incoming.matches))throw new Error('Pflichtdaten fehlen');
+   if(!incoming||!Array.isArray(incoming.players)||!Array.isArray(incoming.exercises)||!Array.isArray(incoming.sessions)||!Array.isArray(incoming.matches))throw new Error('Pflichtdaten fehlen oder die JSON-Datei hat ein unbekanntes Format.');
+   showToast('Datei geprüft. Bitte den Import bestätigen.');
    appConfirm('Importdaten geprüft: '+incoming.players.length+' Spieler, '+incoming.exercises.length+' Übungen, '+incoming.sessions.length+' Trainings, '+incoming.matches.length+' Spiele.\n\nAktuellen Zustand vorher sichern und Import vollständig übernehmen?',async()=>{
     const previous=JSON.parse(JSON.stringify(state));
+    showToast('Import läuft: Daten werden lokal gespeichert …');
     try{
      await vkPutState(previous);
      state=JSON.parse(JSON.stringify(incoming));
      await vkPutState(state);
      const saved=await vkGetState();
-     if(saved.exercises?.length!==incoming.exercises.length||saved.matches?.length!==incoming.matches.length||saved.sessions?.length!==incoming.sessions.length||saved.players?.length!==incoming.players.length)throw new Error('Speicherprüfung fehlgeschlagen');
+     if(saved.exercises?.length!==incoming.exercises.length||saved.matches?.length!==incoming.matches.length||saved.sessions?.length!==incoming.sessions.length||saved.players?.length!==incoming.players.length)throw new Error('Speicherprüfung fehlgeschlagen.');
      renderAll();
+     showToast('Import gespeichert. Cloud-Synchronisierung wird gestartet …');
      const cloud=await vkWaitForImportCloudSync();
-     if(cloud.ok)alert('Import vollständig übernommen und mit Supabase synchronisiert. Die anderen Geräte können die Daten jetzt abrufen.');
-     else alert('Import lokal erfolgreich übernommen. Cloud-Synchronisierung noch nicht bestätigt.\n\n'+cloud.reason+'\n\nDie importierten Daten bleiben auf diesem Gerät erhalten.');
+     if(cloud.ok){showToast('Import erfolgreich: Daten wurden mit Supabase synchronisiert.');alert('Import vollständig übernommen und mit Supabase synchronisiert. Die anderen Geräte können die Daten jetzt abrufen.');}
+     else{showToast('Import lokal gespeichert – Cloud-Synchronisierung noch offen.');alert('Import lokal erfolgreich übernommen. Cloud-Synchronisierung noch nicht bestätigt.\n\n'+cloud.reason+'\n\nDie importierten Daten bleiben auf diesem Gerät erhalten.');}
     }catch(err){
      state=previous;
      try{await vkPutState(previous)}catch{}
+     showToast('Import fehlgeschlagen – vorheriger Stand wiederhergestellt.');
      alert('Import abgebrochen; vorheriger Stand wiederhergestellt.\n'+(err.message||err));
     }
    });
-  }catch(err){alert('Datei konnte nicht gelesen oder geprüft werden: '+err.message)}
-  finally{e.target.value='';}
- });
+  }catch(err){showToast('Importdatei konnte nicht gelesen werden.');alert('Datei konnte nicht gelesen oder geprüft werden: '+(err.message||err));}
+  finally{input.value='';}
+ })();
 }
 function demoData(){appConfirm('Beispielspieler und Testinhalte hinzufügen?',()=>{['Spieler 1','Spieler 2','Spieler 3','Spieler 4','Spieler 5','Spieler 6'].forEach((n,i)=>{if(!state.players.some(p=>p.name===n))state.players.push({id:uid(),name:n,number:i+1})});state.exercises.push({id:uid(),name:'Ballmastery im Quadrat',category:'Warmup',duration:15,players:1,description:'Jeder Spieler mit Ball, verschiedene Ballmastery-Aufgaben.',coaching:'Kopf oben, freie Räume erkennen, Tempowechsel.',variants:'Ballrolle, Finten, Jonglier-Challenge.'});state.sessions.push({id:uid(),name:'Technik & Spielintelligenz',date:iso(today),time:'17:00',tech:'Dribbling',tactic:'1vs1',goal:'Mutig Lösungen finden'});state.tasks.push({id:uid(),title:'Trainingsmaterial vorbereiten',priority:'Normal',due:iso(today),done:false});save()})}
 function del(type,id){if(!Array.isArray(state[type]))return;appConfirm('Eintrag wirklich dauerhaft löschen?',()=>{state[type]=state[type].filter(x=>String(x.id)!==String(id));save();if(type==='exercises')exercises();else if(type==='matches')matches();else if(type==='tasks')tasks();else renderAll()})}
