@@ -512,7 +512,11 @@ async function addMatch(e){
  const submitBtn=form.querySelector('button[type=submit],button:not([type])');if(submitBtn){submitBtn.disabled=true;submitBtn.textContent='Spiel wird gespeichert…';}
  try{const f=new FormData(form),obj=Object.fromEntries(f.entries());if(!String(obj.opponent||'').trim()||!obj.date){alert('Bitte Gegner und Datum eintragen.');return;}const logoFiles=Array.from(f.getAll('opponentLogoFiles')||[]).filter(x=>x&&x.size);if(logoFiles.length){try{obj.opponentLogos=await Promise.all(logoFiles.map(fileToDataUrl));obj.opponentLogo=obj.opponentLogos[0];}catch(err){alert('Die Gegnerlogos konnten nicht geladen werden.');return;}}delete obj.opponentLogoFiles;obj.opponent=String(obj.opponent).trim();obj.home=obj.home==='2'?'2':obj.home==='1';obj.status='Geplant';obj.sectionsData=[];obj.playerEntries=[];obj.createdAt=new Date().toISOString();state.matches=state.matches||[];const newMatch={id:uid(),...obj};state.matches.push(newMatch);try{await vkPutState(state);}catch(storageErr){state.matches.pop();alert('Das Spiel konnte nicht gespeichert werden. Bitte exportiere/backup die Daten und versuche es erneut.');return;}window.matchAddOpen=false;matches();showToast('Spiel erfolgreich geplant');}catch(err){console.error('addMatch Fehler',err);alert('Beim Speichern des Spiels ist ein Fehler aufgetreten: '+(err?.message||err));}finally{if(submitBtn){submitBtn.disabled=false;submitBtn.textContent='Spiel planen';}}
 }
-async function fileToDataUrl(file){return await vkCompressImageFile(file,{maxDimension:1200,targetBytes:300*1024,quality:.82});}
+// Gegnerlogos unverändert übernehmen: PNG-Transparenz und Originalqualität bleiben erhalten.
+async function fileToDataUrl(file){
+ if(!file||!file.type?.startsWith('image/'))throw new Error('Keine gültige Bilddatei.');
+ return await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(r.error||new Error('Bild konnte nicht gelesen werden.'));r.readAsDataURL(file);});
+}
 // Einheitliche Bildkomprimierung für neue Uploads (bestehende gespeicherte Bilder bleiben unverändert).
 async function vkCompressImageFile(file,{maxDimension=1600,targetBytes=400*1024,quality=.82}={}){
  if(!file||!file.type?.startsWith('image/'))throw new Error('Keine gültige Bilddatei.');
