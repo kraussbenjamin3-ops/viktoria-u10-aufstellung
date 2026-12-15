@@ -1048,8 +1048,53 @@ async function vkGetSyncMeta(){const db=await vkOpenDB();return new Promise((res
 async function vkPutSyncMeta(meta){const db=await vkOpenDB();return new Promise((resolve,reject)=>{const tx=db.transaction(VK_SYNC_META_STORE,'readwrite');tx.objectStore(VK_SYNC_META_STORE).put(meta,'meta');tx.oncomplete=()=>{db.close();resolve()};tx.onerror=()=>{db.close();reject(tx.error)};tx.onabort=()=>{db.close();reject(tx.error)}})}
 function vkReadLineupBundle(){const read=k=>{try{return JSON.parse(localStorage.getItem(k)||'null')}catch{return null}};return {teamA:read('viktoria_u10_test_lineup_A'),teamB:read('viktoria_u10_test_lineup_B'),defaultLineup:read('viktoria_u10_test_lineup'),tacticsLibrary:read('vk_u10_test_tactics_library_v1')||[],activeTacticId:localStorage.getItem('vk_u10_test_active_tactic_id')||''};}
 function vkWriteLineupBundle(v){if(!v||typeof v!=='object')return;const write=(k,x)=>{if(x===null||x===undefined)localStorage.removeItem(k);else localStorage.setItem(k,JSON.stringify(x))};write('viktoria_u10_test_lineup_A',v.teamA);write('viktoria_u10_test_lineup_B',v.teamB);write('viktoria_u10_test_lineup',v.defaultLineup);write('vk_u10_test_tactics_library_v1',v.tacticsLibrary||[]);if(v.activeTacticId)localStorage.setItem('vk_u10_test_active_tactic_id',v.activeTacticId);else localStorage.removeItem('vk_u10_test_active_tactic_id');const f=document.getElementById('managerFrame');if(f&&f.contentWindow){try{f.srcdoc=f.srcdoc}catch{}}}
-function vkGetSyncValue(c){if(c.special==='lineups')return vkReadLineupBundle();if(c.special==='settings')return {settings:state.settings||c.fallback(),seasonActiveId:state.seasonActiveId||'default',seasonGoals:state.seasonGoals||''};return state[c.key]===undefined?vkClone(c.fallback()):state[c.key];}
-function vkSetSyncValue(c,v){if(c.special==='lineups'){vkWriteLineupBundle(v);return;}if(c.special==='settings'){state.settings=v?.settings&&typeof v.settings==='object'?v.settings:c.fallback();state.seasonActiveId=v?.seasonActiveId||'default';state.seasonGoals=v?.seasonGoals||'';return;}state[c.key]=v===undefined||v===null?vkClone(c.fallback()):v;}
+function vkGetSyncValue(c){
+ if(c.special==='lineups')return vkReadLineupBundle();
+ if(c.special==='settings')return {settings:state.settings||c.fallback(),seasonActiveId:state.seasonActiveId||'default',seasonGoals:state.seasonGoals||''};
+ const value=state[c.key]===undefined?vkClone(c.fallback()):state[c.key];
+ // Trainingsphasen enthalten Übungssnapshots. Deren Bilder liegen bereits
+ // separat in der Übungsdatenbank und werden dort synchronisiert. Die
+ // Base64-Bildkopien im Trainingsdatensatz würden den Cloud-Datensatz unnötig
+ // stark vergrößern. Deshalb nur für die Cloud-Kopie entfernen; lokal bleiben
+ // alle Bilder und Offline-Fallbacks unverändert erhalten.
+ if(c.key==='sessions'&&Array.isArray(value)){
+  const copy=vkClone(value);
+  copy.forEach(session=>(session.phases||[]).forEach(phase=>{
+   Object.values(phase.exerciseSnapshots||{}).forEach(snapshot=>{
+    if(snapshot&&typeof snapshot==='object')delete snapshot.images;
+   });
+  }));
+  return copy;
+ }
+ return value;
+}
+function vkSetSyncValue(c,v){
+ if(c.special==='lineups'){vkWriteLineupBundle(v);return;}
+ if(c.special==='settings'){state.settings=v?.settings&&typeof v.settings==='object'?v.settings:c.fallback();state.seasonActiveId=v?.seasonActiveId||'default';state.seasonGoals=v?.seasonGoals||'';return;}
+ const next=v===undefined||v===null?vkClone(c.fallback()):v;
+ if(c.key==='sessions'&&Array.isArray(next)){
+  // Bereits lokal vorhandene Snapshot-Bilder beim Einspielen eines Cloud-
+  // Trainings erhalten. Die Übungsdatenbank bleibt die maßgebliche Bildquelle.
+  const localBySession=new Map((state.sessions||[]).map(s=>[String(s.id),s]));
+  next.forEach(session=>{
+   const local=localBySession.get(String(session.id));
+   if(!local)return;
+   const localPhases=new Map((local.phases||[]).map(p=>[String(p.id),p]));
+   (session.phases||[]).forEach(phase=>{
+    const lp=localPhases.get(String(phase.id));
+    if(!lp)return;
+    phase.exerciseSnapshots=phase.exerciseSnapshots||{};
+    Object.entries(phase.exerciseSnapshots).forEach(([eid,snapshot])=>{
+     const old=lp.exerciseSnapshots?.[eid];
+     if(old&&Array.isArray(old.images)&&old.images.length&&snapshot&&typeof snapshot==='object'&&!Array.isArray(snapshot.images)){
+      snapshot.images=old.images;
+     }
+    });
+   });
+  });
+ }
+ state[c.key]=next;
+}
 function vkSyncStatus(message,isError=false){const el=document.getElementById('vkCloudSyncStatus');if(el){el.textContent=message;el.style.color=isError?'#ff8b8b':'#9be3ad';}}
 function vkScheduleCloudSync(){if(vkCloudApplyingRemote||!vkCurrentUser||!vkCurrentMembership)return;clearTimeout(vkCloudSyncTimer);vkCloudSyncTimer=setTimeout(()=>vkStartCloudSync(false).catch(e=>{console.warn('Cloud-Synchronisierung',e);vkSyncStatus('Synchronisierung ausstehend: '+(e.message||e),true)}),900);}
 function vkVisibleSyncRecords(){return VK_SYNC_RECORDS.filter(c=>vkCan(c.area,'access'));}
