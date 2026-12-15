@@ -105,28 +105,6 @@ html{scroll-behavior:smooth} body{overflow-x:hidden} .app{width:100%;padding:cla
 <section id="dashboard" class="section active"></section>
 <section id="lineup" class="section"></section><section id="training" class="section"></section><section id="exercises" class="section"></section><section id="development" class="section"></section><section id="matches" class="section"></section><section id="team" class="section"></section><section id="season" class="section"></section><section id="tasks" class="section"></section><section id="settings" class="section"></section>
 </main><div class="footer">Viktoria Köln U10 · Trainer-Cockpit</div></div>
-<!-- Temporärer R2-Funktionstest: nur in dieser Testdatei, nicht in der Produktiv-App. -->
-<details id="vkR2TestPanel" style="position:fixed;z-index:9999;right:10px;bottom:10px;max-width:min(420px,calc(100vw - 20px));background:#171717;color:#fff;border:1px solid #b51f32;border-radius:12px;padding:10px;box-shadow:0 4px 20px #0009">
- <summary style="cursor:pointer;font-weight:700;color:#ff5367">R2-Speichertest (Testversion)</summary>
- <div style="display:grid;gap:8px;margin-top:10px;font-size:14px">
-  <label>Cloudflare-Worker-Adresse
-   <input id="vkR2WorkerUrl" type="url" placeholder="https://…workers.dev" style="display:block;width:100%;box-sizing:border-box;padding:9px;margin-top:4px">
-  </label>
-  <label>Testbereich
-   <select id="vkR2Area" style="display:block;width:100%;padding:9px;margin-top:4px">
-    <option value="exercises">Übungsdatenbank (exercises)</option>
-    <option value="players">Spieler (players)</option>
-   </select>
-  </label>
-  <label>Testbild (JPEG, PNG, WebP oder GIF, max. 10 MB)
-   <input id="vkR2File" type="file" accept="image/jpeg,image/png,image/webp,image/gif" style="display:block;width:100%;margin-top:4px">
-  </label>
-  <button type="button" onclick="vkR2UploadTest()" style="padding:10px;background:#b51f32;color:white;border:0;border-radius:7px">1. Testbild hochladen und abrufen</button>
-  <button type="button" onclick="vkR2DeleteTest()" style="padding:10px;background:#333;color:white;border:1px solid #777;border-radius:7px" disabled id="vkR2DeleteBtn">2. Testbild aus R2 löschen</button>
-  <div id="vkR2Status" role="status" style="overflow-wrap:anywhere">Noch kein Test durchgeführt. Bestehende App-Bilder werden nicht verändert.</div>
-  <img id="vkR2Preview" alt="R2-Testbild" style="display:none;max-width:100%;max-height:180px;object-fit:contain;border-radius:6px">
- </div>
-</details>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
 <script>
@@ -141,39 +119,6 @@ let vkR2TestKey=null, vkR2TestPreviewUrl=null;
 function vkR2Status(message,isError=false){const el=document.getElementById('vkR2Status');if(el){el.textContent=message;el.style.color=isError?'#ff8b8b':'#b9f6ca';}}
 function vkR2Base(){const value=document.getElementById('vkR2WorkerUrl')?.value.trim().replace(/\/+$/,'');if(!value||!/^https:\/\/[a-z0-9.-]+\.workers\.dev$/i.test(value))throw new Error('Bitte die vollständige HTTPS-Adresse deines workers.dev-Workers eintragen.');return value;}
 async function vkR2Headers(){if(!vkSupabase)throw new Error('Supabase ist noch nicht bereit.');const {data,error}=await vkSupabase.auth.getSession();if(error)throw error;if(!data.session?.access_token)throw new Error('Bitte zuerst mit deinem Trainerkonto anmelden.');return {'Authorization':'Bearer '+data.session.access_token,'apikey':VK_SUPABASE_PUBLISHABLE_KEY};}
-async function vkR2UploadTest(){
- const button=document.querySelector('#vkR2TestPanel button[onclick="vkR2UploadTest()"]');
- try{
-  if(!vkCurrentUser||!vkCurrentMembership)throw new Error('Bitte zuerst in der App anmelden.');
-  const file=document.getElementById('vkR2File').files[0];if(!file)throw new Error('Bitte zuerst ein kleines Testbild auswählen.');
-  const area=document.getElementById('vkR2Area').value, base=vkR2Base(), headers=await vkR2Headers();
-  if(button)button.disabled=true;vkR2Status('Upload wird ausgeführt …');
-  const form=new FormData();form.append('file',file,file.name);form.append('team_id',vkCurrentMembership.team_id);form.append('area_code',area);
-  const response=await fetch(base+'/upload',{method:'POST',headers,body:form});
-  const result=await response.json().catch(()=>({error:'Ungültige Serverantwort.'}));
-  if(!response.ok)throw new Error('Upload fehlgeschlagen ('+response.status+'): '+(result.error||'Unbekannter Fehler'));
-  vkR2TestKey=result.key;document.getElementById('vkR2DeleteBtn').disabled=false;
-  vkR2Status('Upload erfolgreich. Objekt: '+result.key+' · '+result.size+' Bytes. Abruf wird geprüft …');
-  const getResponse=await fetch(base+'/file/'+result.key.split('/').map(encodeURIComponent).join('/'),{headers});
-  if(!getResponse.ok)throw new Error('Upload war erfolgreich, Abruf fehlgeschlagen ('+getResponse.status+'). Das Testobjekt bleibt gespeichert; bitte anschließend löschen.');
-  const blob=await getResponse.blob();if(vkR2TestPreviewUrl)URL.revokeObjectURL(vkR2TestPreviewUrl);vkR2TestPreviewUrl=URL.createObjectURL(blob);
-  const preview=document.getElementById('vkR2Preview');preview.src=vkR2TestPreviewUrl;preview.style.display='block';
-  vkR2Status('Erfolgreich: Bild wurde in R2 gespeichert und wieder abgerufen. Bitte danach auf „Testbild aus R2 löschen“ tippen.');
- }catch(error){vkR2Status(error.message||String(error),true);}finally{if(button)button.disabled=false;}
-}
-async function vkR2DeleteTest(){
- try{
-  if(!vkR2TestKey)throw new Error('Es ist kein Testobjekt zum Löschen vorgemerkt.');
-  const base=vkR2Base(),headers=await vkR2Headers();vkR2Status('Testobjekt wird gelöscht …');
-  const response=await fetch(base+'/file/'+vkR2TestKey.split('/').map(encodeURIComponent).join('/'),{method:'DELETE',headers});
-  const result=await response.json().catch(()=>({}));
-  if(!response.ok)throw new Error('Löschen fehlgeschlagen ('+response.status+'): '+(result.error||'Unbekannter Fehler'));
-  vkR2TestKey=null;document.getElementById('vkR2DeleteBtn').disabled=true;document.getElementById('vkR2Preview').style.display='none';
-  if(vkR2TestPreviewUrl){URL.revokeObjectURL(vkR2TestPreviewUrl);vkR2TestPreviewUrl=null;}
-  vkR2Status('Testobjekt erfolgreich aus R2 gelöscht.');
- }catch(error){vkR2Status(error.message||String(error),true);}
-}
-
 function vkAuthMessage(message,isError=false){const el=document.getElementById('vkAuthMsg');if(el){el.textContent=message;el.style.color=isError?'#ff8b8b':'#ffd98a';}}
 function vkShowApp(user,membership,permissions){vkCurrentUser=user;vkCurrentMembership=membership;vkAreaPermissions=permissions||[];document.body.classList.remove('vk-auth-locked');document.getElementById('vkAuthGate').style.display='none';const bar=document.getElementById('vkAuthUserBar');bar.style.display='flex';document.getElementById('vkAuthIdentity').textContent=user.email||'Angemeldet';document.getElementById('vkAuthRole').textContent=membership.role==='admin'?'Administrator':'Trainer';document.getElementById('vkOpenAdminRights').style.display=membership.role==='admin'?'inline-block':'none';window.vkAuth={user,membership,permissions:vkAreaPermissions};if(typeof nav==='function')nav();if(typeof settings==='function')settings();vkApplyAreaAccess();const conflictAdmin=document.getElementById('vkCloudConflictAdmin');if(conflictAdmin)conflictAdmin.style.display=membership.role==='admin'?'block':'none';vkStartCloudSyncLoop();setTimeout(()=>vkStartCloudSync(false),1200);setTimeout(()=>vkRetryPendingExerciseUploads?.(),2200);}
 function vkShowLogin(message='Bitte anmelden.'){
