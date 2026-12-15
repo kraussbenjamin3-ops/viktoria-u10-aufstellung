@@ -1196,7 +1196,49 @@ async function vkRunCloudWriteReadTest(btn){
 }
 function vkRefreshSettingsAuthUI(){const bar=document.getElementById('vkAuthUserBar'),identity=document.getElementById('vkAuthIdentity'),role=document.getElementById('vkAuthRole'),adminBtn=document.getElementById('vkOpenAdminRights'),cloudPanel=document.getElementById('vkCloudTestPanel');if(!bar)return;const signedIn=!!vkCurrentUser&&!!vkCurrentMembership;bar.style.display=signedIn?'flex':'none';if(identity)identity.textContent=vkCurrentUser?.email||'Angemeldet';if(role){role.textContent=vkCurrentMembership?.role==='admin'?'Administrator':'Trainer';role.style.display=signedIn?'inline-flex':'none'}if(adminBtn)adminBtn.style.display=vkCurrentMembership?.role==='admin'?'inline-block':'none';if(cloudPanel)cloudPanel.style.display=vkCurrentMembership?.role==='admin'?'block':'none';}
 function exportData(){let a=document.createElement('a'),b=new Blob([JSON.stringify(state,null,2)],{type:'application/json'});a.href=URL.createObjectURL(b);a.download='viktoria-u10-daten.json';a.click();URL.revokeObjectURL(a.href)}
-function importData(e){let f=e.target.files[0];if(!f)return;f.text().then(t=>{try{const incoming=JSON.parse(t);if(!incoming||!Array.isArray(incoming.players)||!Array.isArray(incoming.exercises)||!Array.isArray(incoming.sessions)||!Array.isArray(incoming.matches))throw new Error('Pflichtdaten fehlen');appConfirm('Importdaten geprüft: '+incoming.players.length+' Spieler, '+incoming.exercises.length+' Übungen, '+incoming.sessions.length+' Trainings, '+incoming.matches.length+' Spiele.\n\nAktuellen Zustand vorher sichern und Import vollständig übernehmen?',async()=>{const previous=JSON.parse(JSON.stringify(state));try{await vkPutState(previous);state=JSON.parse(JSON.stringify(incoming));await vkPutState(state);const saved=await vkGetState();if(saved.exercises?.length!==incoming.exercises.length||saved.matches?.length!==incoming.matches.length||saved.sessions?.length!==incoming.sessions.length||saved.players?.length!==incoming.players.length)throw new Error('Speicherprüfung fehlgeschlagen');renderAll();alert('Import geprüft und vollständig übernommen.')}catch(err){state=previous;try{await vkPutState(previous)}catch{};alert('Import abgebrochen; vorheriger Stand wiederhergestellt.')}})}catch(err){alert('Datei konnte nicht gelesen oder geprüft werden: '+err.message)}})}
+async function vkWaitForImportCloudSync(timeoutMs=20000){
+ if(!vkCurrentUser||!vkCurrentMembership||!vkSupabase)return {ok:false,reason:'Kein angemeldetes Cloud-Konto. Import wurde nur lokal gespeichert.'};
+ if(!navigator.onLine)return {ok:false,reason:'Gerät ist offline. Import bleibt lokal und wird bei bestehender Verbindung synchronisiert.'};
+ const started=Date.now();
+ while(vkCloudSyncRunning&&Date.now()-started<timeoutMs)await new Promise(r=>setTimeout(r,250));
+ if(vkCloudSyncRunning)return {ok:false,reason:'Eine andere Synchronisierung läuft noch. Bitte anschließend „Jetzt synchronisieren“ wählen.'};
+ await vkStartCloudSync(true);
+ while(vkCloudSyncRunning&&Date.now()-started<timeoutMs)await new Promise(r=>setTimeout(r,250));
+ if(vkCloudSyncRunning)return {ok:false,reason:'Die Cloud-Synchronisierung dauert länger als erwartet. Bitte den Status unter Cloud-Synchronisierung prüfen.'};
+ const meta=await vkGetSyncMeta();
+ const visible=VK_SYNC_RECORDS.filter(c=>vkCan(c.area,'access'));
+ const unsynced=visible.filter(c=>{const r=meta.records?.[c.type];return !r||r.pendingConflictId||vkStable(vkGetSyncValue(c))!==vkStable(r.baseline);});
+ if(unsynced.length)return {ok:false,reason:'Noch nicht vollständig in der Cloud angekommen: '+unsynced.map(c=>c.type).join(', ')+'. Bitte Synchronisierungsstatus und Bereichsrechte prüfen.'};
+ return {ok:true};
+}
+function importData(e){
+ const f=e.target.files?.[0];if(!f)return;
+ f.text().then(t=>{
+  try{
+   const incoming=JSON.parse(t);
+   if(!incoming||!Array.isArray(incoming.players)||!Array.isArray(incoming.exercises)||!Array.isArray(incoming.sessions)||!Array.isArray(incoming.matches))throw new Error('Pflichtdaten fehlen');
+   appConfirm('Importdaten geprüft: '+incoming.players.length+' Spieler, '+incoming.exercises.length+' Übungen, '+incoming.sessions.length+' Trainings, '+incoming.matches.length+' Spiele.\n\nAktuellen Zustand vorher sichern und Import vollständig übernehmen?',async()=>{
+    const previous=JSON.parse(JSON.stringify(state));
+    try{
+     await vkPutState(previous);
+     state=JSON.parse(JSON.stringify(incoming));
+     await vkPutState(state);
+     const saved=await vkGetState();
+     if(saved.exercises?.length!==incoming.exercises.length||saved.matches?.length!==incoming.matches.length||saved.sessions?.length!==incoming.sessions.length||saved.players?.length!==incoming.players.length)throw new Error('Speicherprüfung fehlgeschlagen');
+     renderAll();
+     const cloud=await vkWaitForImportCloudSync();
+     if(cloud.ok)alert('Import vollständig übernommen und mit Supabase synchronisiert. Die anderen Geräte können die Daten jetzt abrufen.');
+     else alert('Import lokal erfolgreich übernommen. Cloud-Synchronisierung noch nicht bestätigt.\n\n'+cloud.reason+'\n\nDie importierten Daten bleiben auf diesem Gerät erhalten.');
+    }catch(err){
+     state=previous;
+     try{await vkPutState(previous)}catch{}
+     alert('Import abgebrochen; vorheriger Stand wiederhergestellt.\n'+(err.message||err));
+    }
+   });
+  }catch(err){alert('Datei konnte nicht gelesen oder geprüft werden: '+err.message)}
+  finally{e.target.value='';}
+ });
+}
 function demoData(){appConfirm('Beispielspieler und Testinhalte hinzufügen?',()=>{['Spieler 1','Spieler 2','Spieler 3','Spieler 4','Spieler 5','Spieler 6'].forEach((n,i)=>{if(!state.players.some(p=>p.name===n))state.players.push({id:uid(),name:n,number:i+1})});state.exercises.push({id:uid(),name:'Ballmastery im Quadrat',category:'Warmup',duration:15,players:1,description:'Jeder Spieler mit Ball, verschiedene Ballmastery-Aufgaben.',coaching:'Kopf oben, freie Räume erkennen, Tempowechsel.',variants:'Ballrolle, Finten, Jonglier-Challenge.'});state.sessions.push({id:uid(),name:'Technik & Spielintelligenz',date:iso(today),time:'17:00',tech:'Dribbling',tactic:'1vs1',goal:'Mutig Lösungen finden'});state.tasks.push({id:uid(),title:'Trainingsmaterial vorbereiten',priority:'Normal',due:iso(today),done:false});save()})}
 function del(type,id){if(!Array.isArray(state[type]))return;appConfirm('Eintrag wirklich dauerhaft löschen?',()=>{state[type]=state[type].filter(x=>String(x.id)!==String(id));save();if(type==='exercises')exercises();else if(type==='matches')matches();else if(type==='tasks')tasks();else renderAll()})}
 function deleteSession(id){appConfirm('Training wirklich dauerhaft löschen?',()=>{state.sessions=state.sessions.filter(x=>String(x.id)!==String(id));save();training()})}
