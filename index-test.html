@@ -524,10 +524,19 @@ async function vkCompressImageFile(file,{maxDimension=1600,targetBytes=400*1024,
  const w=Math.max(1,Math.round((img.naturalWidth||img.width)*scale)),h=Math.max(1,Math.round((img.naturalHeight||img.height)*scale));
  const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
  const ctx=canvas.getContext('2d');if(!ctx)throw new Error('Bildverarbeitung wird nicht unterstützt.');
- ctx.fillStyle='#fff';ctx.fillRect(0,0,w,h);ctx.drawImage(img,0,0,w,h);
- // WebP ist deutlich platzsparender; bei fehlender Browserunterstützung auf JPEG zurückfallen.
+ // Transparenz erhalten: WebP kann transparente Bereiche speichern.
+ ctx.drawImage(img,0,0,w,h);
  let mime='image/webp',q=quality,data=canvas.toDataURL(mime,q);
- if(!data.startsWith('data:image/webp,')){mime='image/jpeg';data=canvas.toDataURL(mime,q);}
+ // Nur beim JPEG-Fallback auf Weiß legen, da JPEG keine Transparenz unterstützt.
+ if(!data.startsWith('data:image/webp,')){
+   mime='image/jpeg';
+   const jpegCanvas=document.createElement('canvas');jpegCanvas.width=w;jpegCanvas.height=h;
+   const jpegCtx=jpegCanvas.getContext('2d');if(!jpegCtx)throw new Error('Bildverarbeitung wird nicht unterstützt.');
+   jpegCtx.fillStyle='#fff';jpegCtx.fillRect(0,0,w,h);jpegCtx.drawImage(img,0,0,w,h);
+   data=jpegCanvas.toDataURL(mime,q);
+   while(data.length*0.75>targetBytes&&q>.58){q=Math.max(.58,q-.07);data=jpegCanvas.toDataURL(mime,q);}
+   return data;
+ }
  while(data.length*0.75>targetBytes&&q>.58){q=Math.max(.58,q-.07);data=canvas.toDataURL(mime,q);}
  return data;
 }
