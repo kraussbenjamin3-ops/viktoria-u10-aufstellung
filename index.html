@@ -1376,9 +1376,33 @@ async function vkGetRemoteRecords(meta,changes){
   ]);
   return shown.concat(hiddenRows.filter(x=>x.deleted_at));
  }
- if(!changes.length){vkSyncSetStage('Inkrementeller Abgleich · keine Cloud-Änderungen');return [];}
- vkSyncSetStage('Inkrementeller Abgleich · '+changes.length+' Änderungen prüfen');
- return await vkGetChangedRecordRows(changes);
+ if(!changes.length){vkSyncSetStage('Inkrementeller Abgleich · Löschmarkierungen prüfen');}
+ else {vkSyncSetStage('Inkrementeller Abgleich · '+changes.length+' Änderungen prüfen');}
+ // Löschungen zusätzlich unabhängig vom Änderungsprotokoll abfragen.
+ // So kann ein Gerät eine Soft-Delete-Markierung nicht verpassen, falls
+ // ein Logeintrag wegen abweichender record_table-/record_id-Werte nicht
+ // auf den app_records-Datensatz aufgelöst werden konnte.
+ const changedRows=changes.length?await vkGetChangedRecordRows(changes):[];
+ const visible=vkVisibleSyncRecords().map(c=>c.type);
+ const hidden=VK_SYNC_RECORDS.map(c=>c.type).filter(t=>!visible.includes(t));
+ const tombstones=[];
+ for(const type of [...visible,...hidden]){
+  let from=0;const pageSize=20;
+  while(true){
+   vkSyncSetStage('Löschmarkierungen prüfen: '+type+' · ab '+(from+1));
+   const fields=visible.includes(type)
+    ?'record_type,record_id,area_code,data,version,deleted_at,updated_at'
+    :'record_type,record_id,version,deleted_at';
+   const {data,error}=await vkSupabase.from('app_records').select(fields)
+    .eq('team_id',vkCurrentMembership.team_id).eq('record_type',type)
+    .not('deleted_at','is',null).order('record_id',{ascending:true}).range(from,from+pageSize-1);
+   if(error)throw new Error('Löschmarkierungen '+type+' konnten nicht geprüft werden: '+vkSyncErrorText(error));
+   const batch=data||[];tombstones.push(...batch);if(batch.length<pageSize)break;from+=pageSize;
+  }
+ }
+ const byKey=new Map();
+ for(const row of [...changedRows,...tombstones])byKey.set(String(row.record_type)+'|'+String(row.record_id),row);
+ return [...byKey.values()];
 }
 async function vkApplyInaccessibleTombstones(remoteRows,meta){
  const visible=new Set(vkVisibleSyncRecords().map(c=>c.type)); let changed=false;
