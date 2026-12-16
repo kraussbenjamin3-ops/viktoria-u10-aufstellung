@@ -1281,8 +1281,16 @@ async function vkResolveCloudConflict(id,resolution){if(vkCurrentMembership?.rol
 function vkSyncEntries(c, value){
  if(c.special==='settings'||c.special==='lineups') return [{id:'main',value:vkClone(value)}];
  if(Array.isArray(value)){
-  return value.filter(x=>x&&x.id!==undefined&&x.id!==null&&String(x.id)!=='')
-   .map(x=>({id:String(x.id),value:vkClone(x)}));
+  const seen=new Set(), out=[];
+  for(let i=0;i<value.length;i++){
+   const item=value[i];
+   if(!item||typeof item!=='object'||item.id===undefined||item.id===null||String(item.id)==='')
+    throw new Error('Synchronisierung abgebrochen: '+c.type+' enthält einen Eintrag ohne stabile ID (Position '+(i+1)+'). Es wurde nichts stillschweigend ausgelassen.');
+   const id=String(item.id);
+   if(seen.has(id))throw new Error('Synchronisierung abgebrochen: '+c.type+' enthält die ID '+id+' mehrfach.');
+   seen.add(id);out.push({id,value:vkClone(item)});
+  }
+  return out;
  }
  if(value&&typeof value==='object'){
   return Object.keys(value).map(k=>({id:String(k),value:vkClone(value[k])}));
@@ -1368,7 +1376,16 @@ async function vkSyncGenericType(c,remoteRows,meta){
  const localEntries=vkSyncEntries(c,localValue);
  const localById=new Map(localEntries.map(x=>[x.id,x.value]));
  const result=new Map(localById);
- // Migriere alten Sammeldatensatz "main" einmalig in einzelne Records.
+ let checkpointOps=0;
+ const checkpoint=async(force=false)=>{
+  if(!force&&checkpointOps<3)return;
+  const assembled=vkSyncAssemble(c,result);
+  vkSetSyncValue(c,assembled);
+  await vkPutState(state);
+  await vkPutSyncMeta(meta);
+  checkpointOps=0;
+ };
+ // Migriere alte Sammeldatensätze. Erst nach erfolgreichem Einzelupload löschen.
  const legacy=remoteById.get('main');
  if(legacy&&!legacy.deleted_at&&legacy.data?.value!==undefined){
   const legacyEntries=vkSyncEntries(c,legacy.data.value);
@@ -1376,22 +1393,26 @@ async function vkSyncGenericType(c,remoteRows,meta){
    if(!remoteById.has(item.id)){
     const entry=r.items[item.id]||(r.items[item.id]={version:0,baseline:null,deleted:false});
     await vkPushOneGeneric(c,item.id,item.value,entry);
+    checkpointOps++;
+    await checkpoint();
    }
   }
-  // Ein Legacy-Datensatz wird erst nach erfolgreichem Schreiben aller Elemente entfernt.
   await vkDeleteOneGeneric(c,'main',{version:Number(legacy.version||0)});
+  checkpointOps++;
+  await checkpoint(true);
  }
- // Remote-Änderungen übernehmen, wenn lokal unverändert; andernfalls lokale
- // Änderung für genau dieses Objekt senden. Keine Gesamtbereich-Payloads.
+ // Remote-Änderungen einzeln einspielen. Lokale Zwischenspeicherung verhindert,
+ // dass ein Timeout bereits geladene Objekte wieder verlieren lässt.
  for(const row of rows){
   const id=String(row.record_id);
   if(id==='main')continue;
   const entry=r.items[id]||(r.items[id]={version:0,baseline:null,deleted:false});
   if(row.deleted_at){
    if(entry.version===0||entry.version<=Number(row.version||0)){
-    if(result.has(id)){result.delete(id);}
-    entry.version=Number(row.version||0);entry.deleted=true;entry.baseline=null;
+    result.delete(id);entry.version=Number(row.version||0);entry.deleted=true;entry.baseline=null;
+    checkpointOps++;
    }
+   await checkpoint();
    continue;
   }
   const remote=row.data?.value;
@@ -1401,15 +1422,16 @@ async function vkSyncGenericType(c,remoteRows,meta){
   const localUnchanged=local===undefined?entry.baseline===null:((!meta.initialized&&entry.baseline===null)||vkStable(localCloud)===vkStable(entry.baseline));
   if(localUnchanged){
    result.set(id,await vkToLocalMedia(remoteCloud));
+   entry.baseline=remoteCloud;
   }else if(vkStable(localCloud)!==vkStable(remoteCloud)){
    await vkPushOneGeneric(c,id,local,entry);
   }
   entry.version=Number(row.version||0);
-  // Bei lokalem Upload setzt vkPushOneGeneric die neue Baseline.
-  if(localUnchanged)entry.baseline=remoteCloud;
   entry.deleted=false;
+  checkpointOps++;
+  await checkpoint();
  }
- // Neue und lokal geänderte Einträge senden.
+ // Neue und lokal geänderte Einträge senden; nach jeweils drei Erfolgen sichern.
  for(const [id,value] of result){
   const entry=r.items[id]||(r.items[id]={version:0,baseline:null,deleted:false});
   if(entry.deleted){entry.deleted=false;entry.baseline=null;}
@@ -1417,18 +1439,23 @@ async function vkSyncGenericType(c,remoteRows,meta){
   if(vkStable(cloud)!==vkStable(entry.baseline)){
    vkSyncStatus('Synchronisiere '+c.type+' · '+id+' …');
    await vkPushOneGeneric(c,id,value,entry);
+   checkpointOps++;
+   await checkpoint();
   }
  }
- // Entfernte lokale Einträge als Tombstone senden, aber nur wenn sie vorher
- // auf diesem Gerät als Cloud-Objekt bekannt waren.
  const currentIds=new Set(result.keys());
  for(const [id,entry] of Object.entries(r.items)){
   if(id==='main'||currentIds.has(id)||!entry||!entry.version||entry.deleted)continue;
   await vkDeleteOneGeneric(c,id,entry);
+  checkpointOps++;
+  await checkpoint();
  }
  const assembled=vkSyncAssemble(c,result);
- if(vkStable(assembled)!==vkStable(vkGetSyncValue(c)))vkSetSyncValue(c,assembled);
+ vkSetSyncValue(c,assembled);
+ await vkPutState(state);
+ await vkPutSyncMeta(meta);
 }
+
 async function vkRunCloudSyncOnce(manual=false){
  if(!vkSupabase||!vkCurrentUser||!vkCurrentMembership)return;
  if(!navigator.onLine){vkSyncStatus('Offline – Änderungen bleiben lokal gespeichert.');return;}
@@ -1437,6 +1464,7 @@ async function vkRunCloudSyncOnce(manual=false){
   await vkStorageReady;
   let meta=await vkGetSyncMeta();meta.records=meta.records||{};
   await vkRegisterSyncDevice(meta);
+  await vkPutSyncMeta(meta);
   await vkReadChangeCursor(meta);
   const remoteRows=await vkGetRemoteRecords();
   await vkApplyInaccessibleTombstones(remoteRows,meta);
