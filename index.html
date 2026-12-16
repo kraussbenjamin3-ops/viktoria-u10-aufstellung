@@ -1782,9 +1782,29 @@ async function vkInitialize(){
   if(Array.isArray(items))state.principleLibrary[phase]=items.filter(item=>item&&typeof item==='object'&&!Array.isArray(item));
   else state.principleLibrary[phase]=[];
  }
- if(vkRemovedInvalidListItems){
-  try{const db=await vkOpenDB();await new Promise((resolve,reject)=>{const tx=db.transaction(VK_BACKUP_STORE,'readwrite');tx.objectStore(VK_BACKUP_STORE).put({timestamp:Date.now(),state:vkPreCleanSnapshot||JSON.parse(JSON.stringify(state)),reason:'pre-invalid-entry-cleanup'});tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)});db.close();}catch(e){console.warn('Sicherheitskopie vor Bereinigung konnte nicht erstellt werden',e);}
-  try{await vkPutState(state);}catch(e){console.warn('Bereinigte Listen konnten nicht gespeichert werden',e);}
+ // Fehlende stabile IDs reparieren, ohne Datensätze zu entfernen.
+ // Einmalig vor der Cloud-Synchronisierung IDs vergeben und den Originalzustand sichern.
+ let vkAssignedMissingIds=false;
+ for(const key of vkListKeys){
+  if(!Array.isArray(state[key]))continue;
+  for(const item of state[key]){
+   if(item&&typeof item==='object'&&!Array.isArray(item)&&(item.id===undefined||item.id===null||String(item.id).trim()==='')){
+    item.id=uid();
+    vkAssignedMissingIds=true;
+   }
+  }
+ }
+ if(vkRemovedInvalidListItems||vkAssignedMissingIds){
+  try{
+   const db=await vkOpenDB();
+   await new Promise((resolve,reject)=>{
+    const tx=db.transaction(VK_BACKUP_STORE,'readwrite');
+    tx.objectStore(VK_BACKUP_STORE).put({timestamp:Date.now(),state:vkPreCleanSnapshot||JSON.parse(JSON.stringify(state)),reason:vkAssignedMissingIds?'pre-stable-id-repair':'pre-invalid-entry-cleanup'});
+    tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
+   });
+   db.close();
+  }catch(e){console.warn('Sicherheitskopie vor Datenreparatur konnte nicht erstellt werden',e);throw new Error('Datenreparatur abgebrochen: Sicherheitskopie konnte nicht erstellt werden. '+(e?.message||e));}
+  await vkPutState(state);
  }
  // Keine automatische Bereinigung beim App-Start: vermeidet zusätzliche IndexedDB-Last.
  // Normalize the exercises AFTER loading the persisted IndexedDB state, not before.
