@@ -1308,13 +1308,14 @@ let vkSyncDiagnosticStartedAt=0;
 function vkSyncSetStage(label){vkSyncDiagnosticStage=label;vkSyncStatus(label+' …');}
 function vkSyncErrorText(e){return [e?.message,e?.code?'Code: '+e.code:'',e?.details?'Details: '+e.details:'',e?.hint?'Hinweis: '+e.hint:''].filter(Boolean).join(' | ')||String(e);}
 async function vkReadAllRecordRows(types, fields='record_type,record_id,area_code,data,version,deleted_at,updated_at'){
- const all=[]; const pageSize=500;
+ const all=[]; const pageSize=20;
  for(const type of types){
   let from=0;
   while(true){
    vkSyncSetStage('Cloud-Abruf: '+type+' · Datensätze '+(from+1)+'–'+(from+pageSize));
    const {data,error}=await vkSupabase.from('app_records').select(fields)
     .eq('team_id',vkCurrentMembership.team_id).eq('record_type',type)
+    .order('record_id',{ascending:true})
     .range(from,from+pageSize-1);
    if(error)throw new Error('Datenbankabruf '+type+' (ab Datensatz '+(from+1)+'): '+vkSyncErrorText(error));
    const batch=data||[]; all.push(...batch);
