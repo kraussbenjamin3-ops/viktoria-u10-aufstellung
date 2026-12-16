@@ -997,24 +997,52 @@ async function vkGetSyncMeta(){const db=await vkOpenDB();return new Promise((res
 async function vkPutSyncMeta(meta){const db=await vkOpenDB();return new Promise((resolve,reject)=>{const tx=db.transaction(VK_SYNC_META_STORE,'readwrite');tx.objectStore(VK_SYNC_META_STORE).put(meta,'meta');tx.oncomplete=()=>{db.close();resolve()};tx.onerror=()=>{db.close();reject(tx.error)};tx.onabort=()=>{db.close();reject(tx.error)}})}
 function vkReadLineupBundle(){const read=k=>{try{return JSON.parse(localStorage.getItem(k)||'null')}catch{return null}};return {teamA:read('viktoria_u10_test_lineup_A'),teamB:read('viktoria_u10_test_lineup_B'),defaultLineup:read('viktoria_u10_test_lineup'),tacticsLibrary:read('vk_u10_test_tactics_library_v1')||[],activeTacticId:localStorage.getItem('vk_u10_test_active_tactic_id')||''};}
 function vkWriteLineupBundle(v){if(!v||typeof v!=='object')return;const write=(k,x)=>{if(x===null||x===undefined)localStorage.removeItem(k);else localStorage.setItem(k,JSON.stringify(x))};write('viktoria_u10_test_lineup_A',v.teamA);write('viktoria_u10_test_lineup_B',v.teamB);write('viktoria_u10_test_lineup',v.defaultLineup);write('vk_u10_test_tactics_library_v1',v.tacticsLibrary||[]);if(v.activeTacticId)localStorage.setItem('vk_u10_test_active_tactic_id',v.activeTacticId);else localStorage.removeItem('vk_u10_test_active_tactic_id');const f=document.getElementById('managerFrame');if(f&&f.contentWindow){try{f.srcdoc=f.srcdoc}catch{}}}
+/* VK R2 MEDIA LAYER v2 — central media storage for all synced records.
+   Local state keeps data URLs for offline compatibility; Supabase stores only R2 refs. */
+const VK_R2_MEDIA_MAP_KEY='vk_r2_media_hash_map_v2';
+function vkR2MediaMap(){try{return JSON.parse(localStorage.getItem(VK_R2_MEDIA_MAP_KEY)||'{}')}catch(_){return {}}}
+function vkR2SaveMediaMap(map){localStorage.setItem(VK_R2_MEDIA_MAP_KEY,JSON.stringify(map));}
+async function vkR2HashDataUrl(dataUrl){const blob=await (await fetch(dataUrl)).blob();const bytes=await blob.arrayBuffer();const digest=await crypto.subtle.digest('SHA-256',bytes);return [...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join('');}
+function vkR2MediaArea(c){return c?.area||'settings';}
+function vkR2IsRef(v){return !!(v&&typeof v==='object'&&!Array.isArray(v)&&v.__vkR2Ref&&typeof v.key==='string');}
+async function vkR2RasterizeSvg(dataUrl){
+ return await new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>{try{const canvas=document.createElement('canvas');canvas.width=Math.max(1,img.naturalWidth||1200);canvas.height=Math.max(1,img.naturalHeight||800);const ctx=canvas.getContext('2d');if(!ctx)throw new Error('Canvas ist nicht verfügbar.');ctx.drawImage(img,0,0,canvas.width,canvas.height);resolve(canvas.toDataURL('image/png'));}catch(e){reject(e);}};img.onerror=()=>reject(new Error('SVG-Bild konnte nicht sicher in PNG umgewandelt werden.'));img.src=dataUrl;});
+}
+async function vkR2UploadMedia(dataUrl,area){
+ if(!vkCurrentMembership?.team_id)throw new Error('R2-Upload nicht möglich: Teamzuordnung fehlt.');
+ if(/^data:image\/svg\+xml/i.test(dataUrl))dataUrl=await vkR2RasterizeSvg(dataUrl);
+ const blob=await (await fetch(dataUrl)).blob();
+ if(!/^image\/(jpeg|png|webp|gif)$/i.test(blob.type))throw new Error('Nicht unterstütztes Bildformat für R2: '+(blob.type||'unbekannt'));
+ if(blob.size>10*1024*1024)throw new Error('Bild ist größer als das R2-Limit von 10 MB.');
+ const form=new FormData();form.append('team_id',vkCurrentMembership.team_id);form.append('area_code',area);form.append('file',blob,'media.'+({ 'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif'}[blob.type]||'jpg'));
+ const headers=await vkR2Headers();const response=await fetch(vkR2Base()+'/upload',{method:'POST',headers,body:form});const body=await response.json().catch(()=>({}));if(!response.ok||!body.key)throw new Error(body.error||('R2-Upload fehlgeschlagen (HTTP '+response.status+')'));return body.key;
+}
+async function vkR2DownloadMedia(key){const headers=await vkR2Headers();const response=await fetch(vkR2Base()+'/file/'+key,{method:'GET',headers,cache:'no-store'});if(!response.ok)throw new Error('R2-Bild konnte nicht geladen werden: HTTP '+response.status);const blob=await response.blob();return await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(reader.error||new Error('Bild konnte nicht gelesen werden.'));reader.readAsDataURL(blob);});}
+async function vkToCloudMedia(value,area){
+ const map=vkR2MediaMap();
+ async function walk(v){
+  if(typeof v==='string'&&v.startsWith('data:image/')){const hash=await vkR2HashDataUrl(v);let key=map[hash];if(!key){key=await vkR2UploadMedia(v,area);map[hash]=key;vkR2SaveMediaMap(map);}return {__vkR2Ref:true,key,mimeType:v.slice(5,v.indexOf(';'))||'image/jpeg',hash};}
+  if(Array.isArray(v)){const out=[];for(const item of v)out.push(await walk(item));return out;}
+  if(v&&typeof v==='object'){if(vkR2IsRef(v))return v;const out={};for(const [k,val] of Object.entries(v))out[k]=await walk(val);return out;}
+  return v;
+ }
+ return await walk(vkClone(value));
+}
+async function vkToLocalMedia(value){
+ const map=vkR2MediaMap();
+ async function walk(v){
+  if(vkR2IsRef(v)){if(v.hash&&map[v.hash]===v.key){/* mapping already known */}const dataUrl=await vkR2DownloadMedia(v.key);try{const hash=v.hash||await vkR2HashDataUrl(dataUrl);map[hash]=v.key;vkR2SaveMediaMap(map);}catch(_){}return dataUrl;}
+  if(Array.isArray(v)){const out=[];for(const item of v)out.push(await walk(item));return out;}
+  if(v&&typeof v==='object'){const out={};for(const [k,val] of Object.entries(v))out[k]=await walk(val);return out;}
+  return v;
+ }
+ return await walk(vkClone(value));
+}
+async function vkGetCloudSyncValue(c){return await vkToCloudMedia(vkGetSyncValue(c),vkR2MediaArea(c));}
 function vkGetSyncValue(c){
  if(c.special==='lineups')return vkReadLineupBundle();
  if(c.special==='settings')return {settings:state.settings||c.fallback(),seasonActiveId:state.seasonActiveId||'default',seasonGoals:state.seasonGoals||''};
  const value=state[c.key]===undefined?vkClone(c.fallback()):state[c.key];
- // Trainingsphasen enthalten Übungssnapshots. Deren Bilder liegen bereits
- // separat in der Übungsdatenbank und werden dort synchronisiert. Die
- // Base64-Bildkopien im Trainingsdatensatz würden den Cloud-Datensatz unnötig
- // stark vergrößern. Deshalb nur für die Cloud-Kopie entfernen; lokal bleiben
- // alle Bilder und Offline-Fallbacks unverändert erhalten.
- if(c.key==='sessions'&&Array.isArray(value)){
-  const copy=vkClone(value);
-  copy.forEach(session=>(session.phases||[]).forEach(phase=>{
-   Object.values(phase.exerciseSnapshots||{}).forEach(snapshot=>{
-    if(snapshot&&typeof snapshot==='object')delete snapshot.images;
-   });
-  }));
-  return copy;
- }
  return value;
 }
 function vkSetSyncValue(c,v){
@@ -1096,7 +1124,7 @@ async function vkApplyInaccessibleTombstones(remoteRows,meta){
 }
 async function vkRegisterSyncDevice(meta){const payload={team_id:vkCurrentMembership.team_id,user_id:vkCurrentUser.id,device_key:vkDeviceKey(),device_name:'Browsergerät',last_seen_at:new Date().toISOString(),last_pulled_change_id:meta.lastChangeId||0};const {data,error}=await vkSupabase.from('sync_devices').upsert(payload,{onConflict:'team_id,user_id,device_key'}).select('id,last_pulled_change_id').single();if(error)throw error;return data;}
 async function vkReadChangeCursor(meta){const {data,error}=await vkSupabase.from('sync_changes').select('id,area_code').eq('team_id',vkCurrentMembership.team_id).gt('id',meta.lastChangeId||0).order('id',{ascending:true}).limit(500);if(error)throw error;return data||[];}
-async function vkApplyRemoteRecord(c,row,meta){const r=meta.records[c.type]||(meta.records[c.type]={version:0,baseline:null,pendingConflictId:null});const val=row?.deleted_at?vkClone(c.fallback()):(row?.data?.value!==undefined?row.data.value:vkClone(c.fallback()));vkSetSyncValue(c,val);r.version=row?.version||0;r.baseline=vkClone(val);r.pendingConflictId=null;r.pendingValue=null;}
+async function vkApplyRemoteRecord(c,row,meta){const r=meta.records[c.type]||(meta.records[c.type]={version:0,baseline:null,pendingConflictId:null});const val=row?.deleted_at?vkClone(c.fallback()):(row?.data?.value!==undefined?row.data.value:vkClone(c.fallback()));const local=await vkToLocalMedia(val);vkSetSyncValue(c,local);r.version=row?.version||0;r.baseline=vkClone(val);r.pendingConflictId=null;r.pendingValue=null;}
 function vkMergeSyncValue(base,local,remote){
  const eq=(a,b)=>vkStable(a)===vkStable(b);
  if(eq(local,base))return vkClone(remote);
@@ -1159,30 +1187,56 @@ async function vkPushLocalRecord(c,meta,r,localValue){
 }
 async function vkCheckPendingConflict(c,r,remoteRow){
  if(!r.pendingConflictId)return false;
- const local=vkClone(vkGetSyncValue(c)),base=vkClone(r.baseline);
+ const local=await vkGetCloudSyncValue(c),base=vkClone(r.baseline);
  const remote=remoteRow?.deleted_at?vkClone(c.fallback()):(remoteRow?.data?.value!==undefined?remoteRow.data.value:vkClone(c.fallback()));
  const merged=vkMergeSyncValue(base,local,remote);
- vkSetSyncValue(c,merged);r.version=Number(remoteRow?.version||0);r.baseline=vkClone(remote);r.pendingConflictId=null;r.pendingValue=null;
+ vkSetSyncValue(c,await vkToLocalMedia(merged));r.version=Number(remoteRow?.version||0);r.baseline=vkClone(remote);r.pendingConflictId=null;r.pendingValue=null;
  return true;
 }
 async function vkLoadCloudConflicts(){const wrap=document.getElementById('vkCloudConflictList');if(!wrap)return;if(vkCurrentMembership?.role!=='admin'){wrap.innerHTML='<p class="muted">Nur Administratoren können Konflikte einsehen und entscheiden.</p>';return;}wrap.textContent='Konflikte werden geladen …';try{const {data,error}=await vkSupabase.from('sync_conflicts').select('id,record_type,record_id,area_code,operation,expected_version,current_version,current_data,proposed_data,created_by,created_at').eq('team_id',vkCurrentMembership.team_id).eq('status','pending').order('created_at',{ascending:true});if(error)throw error;if(!data?.length){wrap.innerHTML='<p class="muted">Aktuell keine offenen Konflikte.</p>';return;}wrap.innerHTML=data.map(c=>`<div class="item" style="border:1px solid #555;padding:12px;margin:10px 0;border-radius:10px"><strong>${esc(c.record_type)} · ${esc(c.record_id)}</strong><div class="muted">Bereich: ${esc(c.area_code)} · Version erwartet: ${c.expected_version} · Aktuell: ${c.current_version??'nicht vorhanden'}</div><div class="muted">Eingereicht: ${new Date(c.created_at).toLocaleString('de-DE')} · Trainer-ID: ${esc(String(c.created_by||'').slice(0,8))}</div><details><summary>Aktuelle Cloud-Version ansehen</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto">${esc(JSON.stringify(c.current_data,null,2)||'Keine aktuelle Version')}</pre></details><details><summary>Vorgeschlagene Änderung ansehen</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto">${esc(JSON.stringify(c.proposed_data,null,2)||'Löschvorschlag')}</pre></details><div class="row" style="margin-top:8px"><button type="button" onclick="vkResolveCloudConflict('${c.id}','keep_current')">Aktuelle Version behalten</button><button class="primary" type="button" onclick="vkResolveCloudConflict('${c.id}','keep_proposed')">Neue Änderung übernehmen</button></div></div>`).join('');}catch(e){wrap.textContent='Konflikte konnten nicht geladen werden: '+(e.message||e);}}
 async function vkResolveCloudConflict(id,resolution){if(vkCurrentMembership?.role!=='admin')return alert('Nur der Administrator darf Konflikte entscheiden.');if(!confirm(resolution==='keep_current'?'Soll die bisherige Cloud-Version erhalten bleiben?':'Soll die vorgeschlagene Änderung die Cloud-Version ersetzen?'))return;try{const {data,error}=await vkSupabase.rpc('vk_resolve_sync_conflict',{p_conflict_id:id,p_resolution:resolution});if(error)throw error;if(data?.status!=='resolved')throw new Error('Konflikt wurde nicht als erledigt bestätigt.');await vkLoadCloudConflicts();await vkStartCloudSync(true);vkSyncStatus('Konflikt entschieden. Geräte gleichen die Daten jetzt ab.');}catch(e){alert('Konflikt konnte nicht entschieden werden: '+(e.message||e));}}
-async function vkRunCloudSyncOnce(manual=false){if(!vkSupabase||!vkCurrentUser||!vkCurrentMembership)return;if(!navigator.onLine){vkSyncStatus('Offline – Änderungen bleiben lokal gespeichert.');return;}vkCloudSyncRunning=true;try{await vkStorageReady;let meta=await vkGetSyncMeta();meta.records=meta.records||{};await vkRegisterSyncDevice(meta);const changes=await vkReadChangeCursor(meta);const hasPendingConflicts=Object.values(meta.records).some(x=>x.pendingConflictId);const remoteRows=await vkGetRemoteRecords();await vkApplyInaccessibleTombstones(remoteRows,meta);const visible=vkVisibleSyncRecords();
-  if(!meta.initialized){const remoteMap=new Map((remoteRows||[]).map(x=>[x.record_type+'|'+x.record_id,x]));vkCloudApplyingRemote=true;let anyApplied=false;for(const c of visible){const r=meta.records[c.type]||(meta.records[c.type]={version:0,baseline:null,pendingConflictId:null});const row=remoteMap.get(c.type+'|main');if(row){await vkApplyRemoteRecord(c,row,meta);anyApplied=true;}else{
-    // Kein Cloud-Datensatz bedeutet: lokale Daten sind noch nicht hochgeladen.
-    // Sie dürfen hier nicht als bereits synchronisierte Baseline markiert werden.
-    r.version=0;r.baseline=null;
-   }}if(anyApplied){await vkPutState(state);renderAll();}vkCloudApplyingRemote=false;meta.initialized=true;await vkPutSyncMeta(meta);}
-  else if(changes.length||hasPendingConflicts||remoteRows){const remoteMap=new Map((remoteRows||[]).map(x=>[x.record_type+'|'+x.record_id,x]));let remoteApplied=false;for(const c of visible){const r=meta.records[c.type]||(meta.records[c.type]={version:0,baseline:null,pendingConflictId:null});const row=remoteMap.get(c.type+'|main');
-   // Fehlender Cloud-Datensatz: lokale Kopie als ausstehend behandeln und hochladen.
-   // Insbesondere alte lokale Trainings dürfen dadurch nicht verschwinden.
-   if(!row&&!r.pendingConflictId){r.version=0;r.baseline=null;}
-   if(r.pendingConflictId){const localBefore=vkClone(vkGetSyncValue(c)),pendingBefore=vkClone(r.pendingValue);const resolved=await vkCheckPendingConflict(c,r,row);if(resolved){remoteApplied=true;if(vkStable(localBefore)!==vkStable(pendingBefore)){vkSetSyncValue(c,localBefore);}}continue;}const remoteVersion=row?.version||0;if(remoteVersion!==(r.version||0)){const local=vkGetSyncValue(c),base=r.baseline;if(vkStable(local)===vkStable(base)){vkCloudApplyingRemote=true;await vkApplyRemoteRecord(c,row,meta);vkCloudApplyingRemote=false;remoteApplied=true;}else if(row&&remoteVersion>(r.version||0)){const outcome=await vkPushLocalRecord(c,meta,r,local);if(outcome==='conflict')vkSyncStatus('Änderungskonflikt: Administratorentscheidung erforderlich.');}}}if(remoteApplied){await vkPutState(state);renderAll();}}
-  // Lokale Änderungen übertragen; bei offenen Konflikten bleibt die lokale Version erhalten.
-  for(const c of visible){const r=meta.records[c.type]||(meta.records[c.type]={version:0,baseline:null,pendingConflictId:null});if(r.pendingConflictId)continue;const local=vkClone(vkGetSyncValue(c));if(vkStable(local)!==vkStable(r.baseline)){const outcome=await vkPushLocalRecord(c,meta,r,local);if(outcome==='conflict')vkSyncStatus('Änderungskonflikt: Administratorentscheidung erforderlich.');}}
-  const latest=await vkReadChangeCursor(meta);if(latest.length)meta.lastChangeId=Math.max(meta.lastChangeId||0,...latest.map(x=>Number(x.id)||0));await vkPutSyncMeta(meta);await vkSupabase.from('sync_devices').update({last_pulled_change_id:meta.lastChangeId||0,last_seen_at:new Date().toISOString()}).eq('team_id',vkCurrentMembership.team_id).eq('user_id',vkCurrentUser.id).eq('device_key',vkDeviceKey());
-  const pending=Object.values(meta.records).filter(x=>x.pendingConflictId).length;vkSyncStatus(pending?`${pending} Änderungskonflikt(e) warten auf die Entscheidung des Administrators.`:'Synchronisiert · '+new Date().toLocaleTimeString('de-DE'));if(vkCurrentMembership.role==='admin'&&document.getElementById('vkCloudConflictList'))await vkLoadCloudConflicts();
- }catch(e){vkCloudApplyingRemote=false;console.error('Cloud-Synchronisierung fehlgeschlagen',e);vkSyncStatus('Synchronisierung fehlgeschlagen: '+(e.message||e),true);if(manual)alert('Cloud-Synchronisierung fehlgeschlagen:\n'+(e.message||e));}finally{vkCloudSyncRunning=false;}}
+async function vkRunCloudSyncOnce(manual=false){
+ if(!vkSupabase||!vkCurrentUser||!vkCurrentMembership)return;
+ if(!navigator.onLine){vkSyncStatus('Offline – Änderungen bleiben lokal gespeichert.');return;}
+ vkCloudSyncRunning=true;
+ try{
+  await vkStorageReady;let meta=await vkGetSyncMeta();meta.records=meta.records||{};await vkRegisterSyncDevice(meta);
+  const changes=await vkReadChangeCursor(meta),hasPendingConflicts=Object.values(meta.records).some(x=>x.pendingConflictId);
+  const remoteRows=await vkGetRemoteRecords();await vkApplyInaccessibleTombstones(remoteRows,meta);const visible=vkVisibleSyncRecords();
+  if(!meta.initialized){
+   const remoteMap=new Map((remoteRows||[]).map(x=>[x.record_type+'|'+x.record_id,x]));vkCloudApplyingRemote=true;let anyApplied=false;
+   for(const c of visible){const r=meta.records[c.type]||(meta.records[c.type]={version:0,baseline:null,pendingConflictId:null});const row=remoteMap.get(c.type+'|main');if(row){vkSyncStatus('Medien werden geladen: '+c.type+' …');await vkApplyRemoteRecord(c,row,meta);anyApplied=true;}else{r.version=0;r.baseline=null;}}
+   if(anyApplied){await vkPutState(state);renderAll();}vkCloudApplyingRemote=false;meta.initialized=true;await vkPutSyncMeta(meta);
+  }else if(changes.length||hasPendingConflicts||remoteRows){
+   const remoteMap=new Map((remoteRows||[]).map(x=>[x.record_type+'|'+x.record_id,x]));let remoteApplied=false;
+   for(const c of visible){
+    const r=meta.records[c.type]||(meta.records[c.type]={version:0,baseline:null,pendingConflictId:null});const row=remoteMap.get(c.type+'|main');
+    if(!row&&!r.pendingConflictId){r.version=0;r.baseline=null;}
+    if(r.pendingConflictId){const localBefore=await vkGetCloudSyncValue(c),pendingBefore=vkClone(r.pendingValue);const resolved=await vkCheckPendingConflict(c,r,row);if(resolved){remoteApplied=true;if(vkStable(localBefore)!==vkStable(pendingBefore))vkSetSyncValue(c,await vkToLocalMedia(localBefore));}continue;}
+    const remoteVersion=row?.version||0;
+    if(remoteVersion!==(r.version||0)){
+     const local=await vkGetCloudSyncValue(c),base=r.baseline;
+     if(vkStable(local)===vkStable(base)){vkCloudApplyingRemote=true;vkSyncStatus('Medien werden geladen: '+c.type+' …');await vkApplyRemoteRecord(c,row,meta);vkCloudApplyingRemote=false;remoteApplied=true;}
+     else if(row&&remoteVersion>(r.version||0)){const outcome=await vkPushLocalRecord(c,meta,r,local);if(outcome==='conflict')vkSyncStatus('Änderungskonflikt: Administratorentscheidung erforderlich.');}
+    }
+   }
+   if(remoteApplied){await vkPutState(state);renderAll();}
+  }
+  // Alle lokalen Datenbereiche werden in ein R2-Referenzformat umgewandelt,
+  // bevor sie nach Supabase geschrieben oder mit der Cloud-Baseline verglichen werden.
+  for(const c of visible){
+   const r=meta.records[c.type]||(meta.records[c.type]={version:0,baseline:null,pendingConflictId:null});if(r.pendingConflictId)continue;
+   vkSyncStatus('Synchronisiere '+c.type+' und prüfe Medien …');
+   const local=await vkGetCloudSyncValue(c);
+   if(vkStable(local)!==vkStable(r.baseline)){const outcome=await vkPushLocalRecord(c,meta,r,local);if(outcome==='conflict')vkSyncStatus('Änderungskonflikt: Administratorentscheidung erforderlich.');}
+  }
+  const latest=await vkReadChangeCursor(meta);if(latest.length)meta.lastChangeId=Math.max(meta.lastChangeId||0,...latest.map(x=>Number(x.id)||0));await vkPutSyncMeta(meta);
+  await vkSupabase.from('sync_devices').update({last_pulled_change_id:meta.lastChangeId||0,last_seen_at:new Date().toISOString()}).eq('team_id',vkCurrentMembership.team_id).eq('user_id',vkCurrentUser.id).eq('device_key',vkDeviceKey());
+  const pending=Object.values(meta.records).filter(x=>x.pendingConflictId).length;vkSyncStatus(pending?`${pending} Änderungskonflikt(e) warten auf die Entscheidung des Administrators.`:'Synchronisiert · '+new Date().toLocaleTimeString('de-DE'));
+  if(vkCurrentMembership.role==='admin'&&document.getElementById('vkCloudConflictList'))await vkLoadCloudConflicts();
+ }catch(e){vkCloudApplyingRemote=false;console.error('Cloud-Synchronisierung fehlgeschlagen',e);vkSyncStatus('Synchronisierung fehlgeschlagen: '+(e.message||e),true);if(manual)alert('Cloud-Synchronisierung fehlgeschlagen:\n'+(e.message||e));}
+ finally{vkCloudSyncRunning=false;}
+}
 // Single-flight-Synchronisierung: Alle Auslöser teilen sich denselben laufenden
 // Vorgang. Weitere Auslöser werden danach in einem zweiten Durchlauf abgearbeitet.
 let vkCloudSyncPromise=null;
@@ -1243,7 +1297,7 @@ async function vkWaitForImportCloudSync(timeoutMs=60000){
  if(vkCloudSyncRunning||vkCloudSyncPromise)return {ok:false,reason:'Die Cloud-Synchronisierung läuft noch. Bitte den Status unter Cloud-Synchronisierung prüfen.'};
  const meta=await vkGetSyncMeta();
  const visible=VK_SYNC_RECORDS.filter(c=>vkCan(c.area,'access'));
- const unsynced=visible.filter(c=>{const r=meta.records?.[c.type];return !r||r.pendingConflictId||vkStable(vkGetSyncValue(c))!==vkStable(r.baseline);});
+ const unsynced=[];for(const c of visible){const r=meta.records?.[c.type];if(!r||r.pendingConflictId||vkStable(await vkGetCloudSyncValue(c))!==vkStable(r.baseline))unsynced.push(c);}
  if(unsynced.length)return {ok:false,reason:'Noch nicht vollständig in der Cloud angekommen: '+unsynced.map(c=>c.type).join(', ')+'. Bitte Synchronisierungsstatus und Bereichsrechte prüfen.'};
  return {ok:true};
 }
