@@ -1567,23 +1567,39 @@ async function vkRunCloudSyncOnce(manual=false){
   vkSyncSetStage('Berechtigungen und Löschmarkierungen abgleichen');
   await vkApplyInaccessibleTombstones(remoteRows,meta);
   const visible=vkVisibleSyncRecords();
+  const failedAreas=[];
   vkCloudApplyingRemote=true;
   for(const c of visible){
-   vkSyncStatus('Synchronisiere '+c.type+' …');
-   await vkSyncGenericType(c,remoteRows,meta);
+   try{
+    vkSyncStatus('Synchronisiere '+c.type+' …');
+    await vkSyncGenericType(c,remoteRows,meta);
+   }catch(areaError){
+    // Fehler eines Datenbereichs dürfen die übrigen Bereiche nicht blockieren.
+    // Der globale Change-Cursor wird bei Teilfehlern bewusst NICHT erhöht:
+    // So bleiben Änderungen des fehlerhaften Bereichs beim nächsten Lauf erneut abrufbar.
+    failedAreas.push({type:c.type,error:areaError});
+    console.error('Cloud-Synchronisierung: Bereich übersprungen; erneuter Versuch folgt:',c.type,areaError);
+   }
   }
   vkCloudApplyingRemote=false;
   await vkPutState(state);renderAll();
-  // Cursor nur bis zu den Änderungen vorschieben, die dieser Lauf tatsächlich
-  // verarbeitet hat. Während des Syncs neu eingetroffene Änderungen bleiben
-  // dadurch für den nächsten Durchlauf sichtbar.
-  if(pendingChanges.length)meta.lastChangeId=Math.max(meta.lastChangeId||0,...pendingChanges.map(x=>Number(x.id)||0));
-  meta.initialized=true;
+  if(!failedAreas.length){
+   // Cursor nur erhöhen, wenn alle sichtbaren Bereiche erfolgreich verarbeitet wurden.
+   // Während des Syncs neu eingetroffene Änderungen bleiben für den nächsten Durchlauf sichtbar.
+   if(pendingChanges.length)meta.lastChangeId=Math.max(meta.lastChangeId||0,...pendingChanges.map(x=>Number(x.id)||0));
+   meta.initialized=true;
+  }
   await vkPutSyncMeta(meta);
   await vkSupabase.from('sync_devices').update({
    last_pulled_change_id:meta.lastChangeId||0,last_seen_at:new Date().toISOString()
   }).eq('team_id',vkCurrentMembership.team_id).eq('user_id',vkCurrentUser.id).eq('device_key',vkDeviceKey());
-  vkSyncStatus('Synchronisiert · '+new Date().toLocaleTimeString('de-DE'));
+  if(failedAreas.length){
+   const names=failedAreas.map(x=>x.type).join(', ');
+   const details=failedAreas.map(x=>x.type+': '+vkSyncErrorText(x.error)).join(' | ');
+   vkSyncStatus('Teilweise synchronisiert · Fehler in: '+names+'. Andere Bereiche wurden weiter synchronisiert. Erneuter Versuch beim nächsten Lauf. '+details,true);
+  }else{
+   vkSyncStatus('Synchronisiert · '+new Date().toLocaleTimeString('de-DE'));
+  }
  }catch(e){
   vkCloudApplyingRemote=false;console.error('Cloud-Synchronisierung fehlgeschlagen. Letzter Schritt:',vkSyncDiagnosticStage,e);
   const elapsed=vkSyncDiagnosticStartedAt?Math.round((Date.now()-vkSyncDiagnosticStartedAt)/1000)+' s':'';
