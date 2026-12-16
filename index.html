@@ -1047,7 +1047,30 @@ function vkSetSyncValue(c,v){
 function vkSyncStatus(message,isError=false){const el=document.getElementById('vkCloudSyncStatus');if(el){el.textContent=message;el.style.color=isError?'#ff8b8b':'#9be3ad';}}
 function vkScheduleCloudSync(){if(vkCloudApplyingRemote||!vkCurrentUser||!vkCurrentMembership)return;clearTimeout(vkCloudSyncTimer);vkCloudSyncTimer=setTimeout(()=>vkStartCloudSync(false).catch(e=>{console.warn('Cloud-Synchronisierung',e);vkSyncStatus('Synchronisierung ausstehend: '+(e.message||e),true)}),900);}
 function vkVisibleSyncRecords(){return VK_SYNC_RECORDS.filter(c=>vkCan(c.area,'access'));}
-async function vkGetRemoteRecords(){const {data,error}=await vkSupabase.from('app_records').select('record_type,record_id,area_code,data,version,deleted_at,updated_at').eq('team_id',vkCurrentMembership.team_id);if(error)throw error;return data||[];}
+async function vkGetRemoteRecords(){
+ // Nur Datensätze der freigegebenen Bereiche mit vollständigem JSON laden.
+ // Für nicht freigegebene Bereiche werden ausschließlich Löschmarker benötigt.
+ // So werden große Trainings-/Übungs-Payloads nicht unnötig bei jedem Sync geladen.
+ const teamId=vkCurrentMembership.team_id;
+ const visibleTypes=vkVisibleSyncRecords().map(c=>c.type);
+ const allTypes=VK_SYNC_RECORDS.map(c=>c.type);
+ const hiddenTypes=allTypes.filter(type=>!visibleTypes.includes(type));
+ const requests=[];
+ if(visibleTypes.length){
+  requests.push(vkSupabase.from('app_records')
+   .select('record_type,record_id,area_code,data,version,deleted_at,updated_at')
+   .eq('team_id',teamId).in('record_type',visibleTypes));
+ }
+ if(hiddenTypes.length){
+  requests.push(vkSupabase.from('app_records')
+   .select('record_type,record_id,version,deleted_at')
+   .eq('team_id',teamId).in('record_type',hiddenTypes).not('deleted_at','is',null));
+ }
+ const results=await Promise.all(requests);
+ const rows=[];
+ for(const result of results){if(result.error)throw result.error;if(Array.isArray(result.data))rows.push(...result.data);}
+ return rows;
+}
 // Auch Trainer ohne Bereichszugriff müssen administrative Löschungen lokal übernehmen.
 // Dafür werden ausschließlich Löschmarker (deleted_at) ausgewertet; Inhalte
 // nicht freigegebener Bereiche werden weder geladen noch angezeigt.
@@ -1144,7 +1167,7 @@ async function vkCheckPendingConflict(c,r,remoteRow){
 }
 async function vkLoadCloudConflicts(){const wrap=document.getElementById('vkCloudConflictList');if(!wrap)return;if(vkCurrentMembership?.role!=='admin'){wrap.innerHTML='<p class="muted">Nur Administratoren können Konflikte einsehen und entscheiden.</p>';return;}wrap.textContent='Konflikte werden geladen …';try{const {data,error}=await vkSupabase.from('sync_conflicts').select('id,record_type,record_id,area_code,operation,expected_version,current_version,current_data,proposed_data,created_by,created_at').eq('team_id',vkCurrentMembership.team_id).eq('status','pending').order('created_at',{ascending:true});if(error)throw error;if(!data?.length){wrap.innerHTML='<p class="muted">Aktuell keine offenen Konflikte.</p>';return;}wrap.innerHTML=data.map(c=>`<div class="item" style="border:1px solid #555;padding:12px;margin:10px 0;border-radius:10px"><strong>${esc(c.record_type)} · ${esc(c.record_id)}</strong><div class="muted">Bereich: ${esc(c.area_code)} · Version erwartet: ${c.expected_version} · Aktuell: ${c.current_version??'nicht vorhanden'}</div><div class="muted">Eingereicht: ${new Date(c.created_at).toLocaleString('de-DE')} · Trainer-ID: ${esc(String(c.created_by||'').slice(0,8))}</div><details><summary>Aktuelle Cloud-Version ansehen</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto">${esc(JSON.stringify(c.current_data,null,2)||'Keine aktuelle Version')}</pre></details><details><summary>Vorgeschlagene Änderung ansehen</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto">${esc(JSON.stringify(c.proposed_data,null,2)||'Löschvorschlag')}</pre></details><div class="row" style="margin-top:8px"><button type="button" onclick="vkResolveCloudConflict('${c.id}','keep_current')">Aktuelle Version behalten</button><button class="primary" type="button" onclick="vkResolveCloudConflict('${c.id}','keep_proposed')">Neue Änderung übernehmen</button></div></div>`).join('');}catch(e){wrap.textContent='Konflikte konnten nicht geladen werden: '+(e.message||e);}}
 async function vkResolveCloudConflict(id,resolution){if(vkCurrentMembership?.role!=='admin')return alert('Nur der Administrator darf Konflikte entscheiden.');if(!confirm(resolution==='keep_current'?'Soll die bisherige Cloud-Version erhalten bleiben?':'Soll die vorgeschlagene Änderung die Cloud-Version ersetzen?'))return;try{const {data,error}=await vkSupabase.rpc('vk_resolve_sync_conflict',{p_conflict_id:id,p_resolution:resolution});if(error)throw error;if(data?.status!=='resolved')throw new Error('Konflikt wurde nicht als erledigt bestätigt.');await vkLoadCloudConflicts();await vkStartCloudSync(true);vkSyncStatus('Konflikt entschieden. Geräte gleichen die Daten jetzt ab.');}catch(e){alert('Konflikt konnte nicht entschieden werden: '+(e.message||e));}}
-async function vkStartCloudSync(manual=false){if(vkCloudSyncRunning){vkCloudSyncAgain=true;return;}if(!vkSupabase||!vkCurrentUser||!vkCurrentMembership)return;if(!navigator.onLine){vkSyncStatus('Offline – Änderungen bleiben lokal gespeichert.');return;}vkCloudSyncRunning=true;try{await vkStorageReady;let meta=await vkGetSyncMeta();meta.records=meta.records||{};await vkRegisterSyncDevice(meta);const changes=await vkReadChangeCursor(meta);const hasPendingConflicts=Object.values(meta.records).some(x=>x.pendingConflictId);const remoteRows=await vkGetRemoteRecords();await vkApplyInaccessibleTombstones(remoteRows,meta);const visible=vkVisibleSyncRecords();
+async function vkRunCloudSyncOnce(manual=false){if(!vkSupabase||!vkCurrentUser||!vkCurrentMembership)return;if(!navigator.onLine){vkSyncStatus('Offline – Änderungen bleiben lokal gespeichert.');return;}vkCloudSyncRunning=true;try{await vkStorageReady;let meta=await vkGetSyncMeta();meta.records=meta.records||{};await vkRegisterSyncDevice(meta);const changes=await vkReadChangeCursor(meta);const hasPendingConflicts=Object.values(meta.records).some(x=>x.pendingConflictId);const remoteRows=await vkGetRemoteRecords();await vkApplyInaccessibleTombstones(remoteRows,meta);const visible=vkVisibleSyncRecords();
   if(!meta.initialized){const remoteMap=new Map((remoteRows||[]).map(x=>[x.record_type+'|'+x.record_id,x]));vkCloudApplyingRemote=true;let anyApplied=false;for(const c of visible){const r=meta.records[c.type]||(meta.records[c.type]={version:0,baseline:null,pendingConflictId:null});const row=remoteMap.get(c.type+'|main');if(row){await vkApplyRemoteRecord(c,row,meta);anyApplied=true;}else{
     // Kein Cloud-Datensatz bedeutet: lokale Daten sind noch nicht hochgeladen.
     // Sie dürfen hier nicht als bereits synchronisierte Baseline markiert werden.
@@ -1159,7 +1182,22 @@ async function vkStartCloudSync(manual=false){if(vkCloudSyncRunning){vkCloudSync
   for(const c of visible){const r=meta.records[c.type]||(meta.records[c.type]={version:0,baseline:null,pendingConflictId:null});if(r.pendingConflictId)continue;const local=vkClone(vkGetSyncValue(c));if(vkStable(local)!==vkStable(r.baseline)){const outcome=await vkPushLocalRecord(c,meta,r,local);if(outcome==='conflict')vkSyncStatus('Änderungskonflikt: Administratorentscheidung erforderlich.');}}
   const latest=await vkReadChangeCursor(meta);if(latest.length)meta.lastChangeId=Math.max(meta.lastChangeId||0,...latest.map(x=>Number(x.id)||0));await vkPutSyncMeta(meta);await vkSupabase.from('sync_devices').update({last_pulled_change_id:meta.lastChangeId||0,last_seen_at:new Date().toISOString()}).eq('team_id',vkCurrentMembership.team_id).eq('user_id',vkCurrentUser.id).eq('device_key',vkDeviceKey());
   const pending=Object.values(meta.records).filter(x=>x.pendingConflictId).length;vkSyncStatus(pending?`${pending} Änderungskonflikt(e) warten auf die Entscheidung des Administrators.`:'Synchronisiert · '+new Date().toLocaleTimeString('de-DE'));if(vkCurrentMembership.role==='admin'&&document.getElementById('vkCloudConflictList'))await vkLoadCloudConflicts();
- }catch(e){vkCloudApplyingRemote=false;console.error('Cloud-Synchronisierung fehlgeschlagen',e);vkSyncStatus('Synchronisierung fehlgeschlagen: '+(e.message||e),true);if(manual)alert('Cloud-Synchronisierung fehlgeschlagen:\n'+(e.message||e));}finally{vkCloudSyncRunning=false;if(vkCloudSyncAgain&&vkCurrentUser&&vkCurrentMembership&&navigator.onLine){vkCloudSyncAgain=false;clearTimeout(vkCloudSyncTimer);vkCloudSyncTimer=setTimeout(()=>vkStartCloudSync(false),350);}}}
+ }catch(e){vkCloudApplyingRemote=false;console.error('Cloud-Synchronisierung fehlgeschlagen',e);vkSyncStatus('Synchronisierung fehlgeschlagen: '+(e.message||e),true);if(manual)alert('Cloud-Synchronisierung fehlgeschlagen:\n'+(e.message||e));}finally{vkCloudSyncRunning=false;}}
+// Single-flight-Synchronisierung: Alle Auslöser teilen sich denselben laufenden
+// Vorgang. Weitere Auslöser werden danach in einem zweiten Durchlauf abgearbeitet.
+let vkCloudSyncPromise=null;
+function vkStartCloudSync(manual=false){
+ if(vkCloudSyncPromise){vkCloudSyncAgain=true;return vkCloudSyncPromise;}
+ vkCloudSyncPromise=(async()=>{
+  let manualRun=manual;
+  do{
+   vkCloudSyncAgain=false;
+   await vkRunCloudSyncOnce(manualRun);
+   manualRun=false;
+  }while(vkCloudSyncAgain&&vkCurrentUser&&vkCurrentMembership&&navigator.onLine);
+ })().finally(()=>{vkCloudSyncPromise=null;});
+ return vkCloudSyncPromise;
+}
 function vkStopCloudRealtime(){if(vkCloudRealtimeChannel&&vkSupabase){try{vkSupabase.removeChannel(vkCloudRealtimeChannel)}catch(e){console.warn('Realtime-Kanal konnte nicht geschlossen werden',e)}}vkCloudRealtimeChannel=null;vkCloudRealtimeTeamId=null;}
 function vkConnectCloudRealtime(){if(!vkSupabase||!vkCurrentUser||!vkCurrentMembership||!navigator.onLine)return;const teamId=vkCurrentMembership.team_id;if(vkCloudRealtimeChannel&&vkCloudRealtimeTeamId===teamId)return;vkStopCloudRealtime();vkCloudRealtimeTeamId=teamId;vkSyncStatus('Live-Verbindung wird aufgebaut …');vkCloudRealtimeChannel=vkSupabase.channel('vk-sync-'+teamId+'-'+vkCurrentUser.id).on('postgres_changes',{event:'INSERT',schema:'public',table:'sync_changes',filter:'team_id=eq.'+teamId},payload=>{
  // Realtime-Ereignisse nicht anhand von changed_by ausfiltern: Mehrere Geräte
@@ -1196,15 +1234,13 @@ async function vkRunCloudWriteReadTest(btn){
 }
 function vkRefreshSettingsAuthUI(){const bar=document.getElementById('vkAuthUserBar'),identity=document.getElementById('vkAuthIdentity'),role=document.getElementById('vkAuthRole'),adminBtn=document.getElementById('vkOpenAdminRights'),cloudPanel=document.getElementById('vkCloudTestPanel');if(!bar)return;const signedIn=!!vkCurrentUser&&!!vkCurrentMembership;bar.style.display=signedIn?'flex':'none';if(identity)identity.textContent=vkCurrentUser?.email||'Angemeldet';if(role){role.textContent=vkCurrentMembership?.role==='admin'?'Administrator':'Trainer';role.style.display=signedIn?'inline-flex':'none'}if(adminBtn)adminBtn.style.display=vkCurrentMembership?.role==='admin'?'inline-block':'none';if(cloudPanel)cloudPanel.style.display=vkCurrentMembership?.role==='admin'?'block':'none';}
 function exportData(){let a=document.createElement('a'),b=new Blob([JSON.stringify(state,null,2)],{type:'application/json'});a.href=URL.createObjectURL(b);a.download='viktoria-u10-daten.json';a.click();URL.revokeObjectURL(a.href)}
-async function vkWaitForImportCloudSync(timeoutMs=20000){
+async function vkWaitForImportCloudSync(timeoutMs=60000){
  if(!vkCurrentUser||!vkCurrentMembership||!vkSupabase)return {ok:false,reason:'Kein angemeldetes Cloud-Konto. Import wurde nur lokal gespeichert.'};
  if(!navigator.onLine)return {ok:false,reason:'Gerät ist offline. Import bleibt lokal und wird bei bestehender Verbindung synchronisiert.'};
  const started=Date.now();
- while(vkCloudSyncRunning&&Date.now()-started<timeoutMs)await new Promise(r=>setTimeout(r,250));
- if(vkCloudSyncRunning)return {ok:false,reason:'Eine andere Synchronisierung läuft noch. Bitte anschließend „Jetzt synchronisieren“ wählen.'};
- await vkStartCloudSync(true);
- while(vkCloudSyncRunning&&Date.now()-started<timeoutMs)await new Promise(r=>setTimeout(r,250));
- if(vkCloudSyncRunning)return {ok:false,reason:'Die Cloud-Synchronisierung dauert länger als erwartet. Bitte den Status unter Cloud-Synchronisierung prüfen.'};
+ try{await Promise.race([vkStartCloudSync(true),new Promise((_,reject)=>setTimeout(()=>reject(new Error('Zeitlimit von '+Math.round(timeoutMs/1000)+' Sekunden erreicht.')),timeoutMs))]);}
+ catch(e){return {ok:false,reason:'Cloud-Synchronisierung nicht abgeschlossen: '+(e.message||e)};}
+ if(vkCloudSyncRunning||vkCloudSyncPromise)return {ok:false,reason:'Die Cloud-Synchronisierung läuft noch. Bitte den Status unter Cloud-Synchronisierung prüfen.'};
  const meta=await vkGetSyncMeta();
  const visible=VK_SYNC_RECORDS.filter(c=>vkCan(c.area,'access'));
  const unsynced=visible.filter(c=>{const r=meta.records?.[c.type];return !r||r.pendingConflictId||vkStable(vkGetSyncValue(c))!==vkStable(r.baseline);});
