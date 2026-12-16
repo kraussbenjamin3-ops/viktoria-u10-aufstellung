@@ -749,7 +749,7 @@ const PRINCIPLE_CATEGORIES=[['upper','Oberprinzipien'],['lower','Unterprinzipien
 function counterPhaseFor(phase){return ({'Pressing':'Spielaufbau','Spielaufbau':'Pressing','Torverteidigung':'Spiel im letzten Drittel','Spiel im letzten Drittel':'Torverteidigung'})[phase]||''}
 function defaultWeekClassification(phase){return (phase==='Spielaufbau'||phase==='Spiel im letzten Drittel')?'Offensiv':(phase==='Pressing'||phase==='Torverteidigung')?'Defensiv':''}
 function updateWeekPhaseDefaults(phase,wk){let picker=document.getElementById('weekPrinciplePickers');if(picker)picker.innerHTML=principlePickerMarkup(phase,wk);let classification=document.getElementById('weekClassification');if(classification)classification.value=defaultWeekClassification(phase)}
-function principleItems(phase){let a=state.principleLibrary?.[phase];return Array.isArray(a)?a:[]}
+function principleItems(phase){let a=state.principleLibrary?.[phase];return Array.isArray(a)?a.filter(x=>x&&typeof x==='object'&&!Array.isArray(x)):[]}
 function selectedPrincipleTexts(w,category,phase){let ids=w?.principleSelections?.[category]||[];return principleItems(phase).filter(x=>ids.includes(x.id)).map(x=>x.text)}
 function principlePickerMarkup(phase,wk){if(!PRINCIPLE_PHASES.includes(phase))return '<p class="muted">Wähle zuerst eine Spielphase aus.</p>';let w=state.weekPlans[wk]||{},selected=w.principleSelections||{},items=principleItems(phase),counter=counterPhaseFor(phase),counterItems=principleItems(counter);let groups=[['upper','Oberprinzipien'],['lower','Unterprinzipien'],['individual','Individualprinzipien'],['group','Gruppenprinzipien'],['team','Mannschaftsprinzipien']];let render=(cat,label,source,sourceCat=cat)=>{let list=source.filter(x=>x.category===sourceCat);return `<div class="item" style="margin:8px 0"><b>${label}</b>${list.length?list.map(x=>`<label class="checkboxrow" style="display:flex;align-items:center;gap:8px;margin:7px 0"><input type="checkbox" name="principleSelection" value="${esc(cat)}::${esc(x.id)}" ${(selected[cat]||[]).includes(x.id)?'checked':''}><span>${esc(x.text)}</span></label>`).join(''):'<p class="muted">Noch keine Einträge hinterlegt.</p>'}</div>`};return `<div class="item principle-picker" style="margin:10px 0"><h3>Prinzipien · ${esc(phase)}</h3>${groups.map(([c,l])=>render(c,l,items)).join('')}</div><div class="item principle-picker" style="margin:10px 0"><h3>Gegenprinzip · ${esc(counter)}</h3>${render('counterUpper','Oberprinzipien Gegenprinzip',counterItems,'upper')}${render('counterLower','Unterprinzipien Gegenprinzip',counterItems,'lower')}</div>`}
 function principleLibraryManagerMarkup(){let phases=PRINCIPLE_PHASES.map(x=>`<option>${esc(x)}</option>`).join(''),cats=PRINCIPLE_CATEGORIES.map(([v,l])=>`<option value="${v}">${l}</option>`).join('');return `<details class="item" style="margin:12px 0"><summary style="cursor:pointer;font-weight:700">⚙ Prinzipienbibliothek verwalten</summary><div class="row"><div><label>Spielphase</label><select id="principleLibPhase">${phases}</select></div><div><label>Kategorie</label><select id="principleLibCategory">${cats}</select></div></div><label>Neues Prinzip</label><input id="principleLibText" placeholder="Prinzip eintragen"><button type="button" class="primary" onclick="addPrincipleLibraryItem()">Prinzip hinzufügen</button><h3>Gespeicherte Einträge</h3>${PRINCIPLE_PHASES.map(ph=>{let a=principleItems(ph);return `<div style="margin:10px 0"><b>${esc(ph)}</b>${a.length?a.map(x=>`<div class="row" style="align-items:center"><span>${esc((PRINCIPLE_CATEGORIES.find(c=>c[0]===x.category)||['',''])[1])}: ${esc(x.text)}</span><button type="button" class="small" onclick="deletePrincipleLibraryItem('${esc(ph)}','${esc(x.id)}')">Entfernen</button></div>`).join(''):'<p class="muted">Noch keine Einträge.</p>'}</div>`}).join('')}</details>`}
@@ -1757,11 +1757,35 @@ async function vkSaveFormattingSafely(){
  return true;
 }
 async function vkInitialize(){
- try{const stored=await vkGetState();if(stored&&typeof stored==='object'){state={...state,...stored};window.vkStorageStatus='ok'}else{ // migration of existing localStorage payload into IndexedDB
+ let vkPreCleanSnapshot=null;
+ try{const stored=await vkGetState();if(stored&&typeof stored==='object'){vkPreCleanSnapshot=JSON.parse(JSON.stringify(stored));state={...state,...stored};window.vkStorageStatus='ok'}else{ // migration of existing localStorage payload into IndexedDB
    await vkPutState(state);window.vkStorageStatus='migrated';
  }
  }catch(err){console.error('IndexedDB initialisieren',err);window.vkStorageStatus='error';alert('Der neue Speicher konnte nicht initialisiert werden. Die bisherigen Daten bleiben vorerst unangetastet.');}
  state.seasons=state.seasons||[];state.seasonPhases=state.seasonPhases||[];state.seasonActiveId=state.seasonActiveId||'default';state.weekPlans=state.weekPlans||{};
+ // Defensiver Schutz: einzelne null-/ungültige Listeneinträge dürfen renderAll nicht abbrechen.
+ // Gültige Datensätze bleiben unverändert; vor dem Bereinigen wird der Originalzustand gesichert.
+ const vkListKeys=['players','exercises','sessions','matches','tasks','lineups','seasons','seasonPhases'];
+ let vkRemovedInvalidListItems=false;
+ for(const key of vkListKeys){
+  if(!Array.isArray(state[key])){state[key]=[];vkRemovedInvalidListItems=true;continue;}
+  const cleaned=state[key].filter(item=>item!==null&&typeof item==='object'&&!Array.isArray(item));
+  if(cleaned.length!==state[key].length){state[key]=cleaned;vkRemovedInvalidListItems=true;}
+ }
+ if(!state.development||typeof state.development!=='object'||Array.isArray(state.development))state.development={};
+ if(!state.points||typeof state.points!=='object'||Array.isArray(state.points))state.points={};
+ if(!state.notes||typeof state.notes!=='object'||Array.isArray(state.notes))state.notes={};
+ if(!state.settings||typeof state.settings!=='object'||Array.isArray(state.settings))state.settings={team:'U10',season:'2026/27'};
+ if(!state.weekPlans||typeof state.weekPlans!=='object'||Array.isArray(state.weekPlans))state.weekPlans={};
+ if(!state.principleLibrary||typeof state.principleLibrary!=='object'||Array.isArray(state.principleLibrary))state.principleLibrary={};
+ for(const [phase,items] of Object.entries(state.principleLibrary)){
+  if(Array.isArray(items))state.principleLibrary[phase]=items.filter(item=>item&&typeof item==='object'&&!Array.isArray(item));
+  else state.principleLibrary[phase]=[];
+ }
+ if(vkRemovedInvalidListItems){
+  try{const db=await vkOpenDB();await new Promise((resolve,reject)=>{const tx=db.transaction(VK_BACKUP_STORE,'readwrite');tx.objectStore(VK_BACKUP_STORE).put({timestamp:Date.now(),state:vkPreCleanSnapshot||JSON.parse(JSON.stringify(state)),reason:'pre-invalid-entry-cleanup'});tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)});db.close();}catch(e){console.warn('Sicherheitskopie vor Bereinigung konnte nicht erstellt werden',e);}
+  try{await vkPutState(state);}catch(e){console.warn('Bereinigte Listen konnten nicht gespeichert werden',e);}
+ }
  // Keine automatische Bereinigung beim App-Start: vermeidet zusätzliche IndexedDB-Last.
  // Normalize the exercises AFTER loading the persisted IndexedDB state, not before.
  // This changes only formatting separators in the four text fields and saves the existing exercise objects.
