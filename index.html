@@ -994,19 +994,8 @@ function vkStable(v){if(v===undefined)return 'undefined';if(v===null||typeof v!=
 function vkSyncValueEmpty(v){if(v===null||v===undefined)return true;if(Array.isArray(v))return v.length===0;if(typeof v==='object')return Object.keys(v).length===0;return false;}
 async function vkGetSyncMeta(){const db=await vkOpenDB();return new Promise((resolve,reject)=>{const tx=db.transaction(VK_SYNC_META_STORE,'readonly'),r=tx.objectStore(VK_SYNC_META_STORE).get('meta');r.onsuccess=()=>resolve(r.result||{initialized:false,records:{},lastChangeId:0});r.onerror=()=>reject(r.error);tx.oncomplete=()=>db.close();tx.onerror=()=>{db.close();reject(tx.error)}})}
 async function vkPutSyncMeta(meta){const db=await vkOpenDB();return new Promise((resolve,reject)=>{const tx=db.transaction(VK_SYNC_META_STORE,'readwrite');tx.objectStore(VK_SYNC_META_STORE).put(meta,'meta');tx.oncomplete=()=>{db.close();resolve()};tx.onerror=()=>{db.close();reject(tx.error)};tx.onabort=()=>{db.close();reject(tx.error)}})}
-function vkReadLineupBundle(){
- const read=k=>{try{return JSON.parse(localStorage.getItem(k)||'null')}catch{return null}};
- let tacticsLibrary=read('vk_u10_test_tactics_library_v1');
- if(!Array.isArray(tacticsLibrary))tacticsLibrary=[];
- // Alte/unterbrochene Speicherstände können leere null-Platzhalter enthalten.
- // Diese besitzen keine Taktikdaten und dürfen die Manager-Ansicht nicht abbrechen.
- const cleanTactics=tacticsLibrary.filter(x=>x&&typeof x==='object'&&!Array.isArray(x));
- if(cleanTactics.length!==tacticsLibrary.length){
-  try{const backupKey='vk_u10_tactics_library_pre_null_repair_v1';if(!localStorage.getItem(backupKey))localStorage.setItem(backupKey,JSON.stringify({savedAt:new Date().toISOString(),value:tacticsLibrary}));localStorage.setItem('vk_u10_test_tactics_library_v1',JSON.stringify(cleanTactics));}catch(e){console.warn('Taktikbibliothek konnte nicht automatisch bereinigt werden; Original bleibt erhalten.',e);}
- }
- return {teamA:read('viktoria_u10_test_lineup_A'),teamB:read('viktoria_u10_test_lineup_B'),defaultLineup:read('viktoria_u10_test_lineup'),tacticsLibrary:cleanTactics,activeTacticId:localStorage.getItem('vk_u10_test_active_tactic_id')||''};
-}
-function vkWriteLineupBundle(v){if(!v||typeof v!=='object')return;const write=(k,x)=>{if(x===null||x===undefined)localStorage.removeItem(k);else localStorage.setItem(k,JSON.stringify(x))};write('viktoria_u10_test_lineup_A',v.teamA);write('viktoria_u10_test_lineup_B',v.teamB);write('viktoria_u10_test_lineup',v.defaultLineup);const tactics=Array.isArray(v.tacticsLibrary)?v.tacticsLibrary.filter(x=>x&&typeof x==='object'&&!Array.isArray(x)):[];write('vk_u10_test_tactics_library_v1',tactics);if(v.activeTacticId)localStorage.setItem('vk_u10_test_active_tactic_id',v.activeTacticId);else localStorage.removeItem('vk_u10_test_active_tactic_id');const f=document.getElementById('managerFrame');if(f&&f.contentWindow){try{f.srcdoc=f.srcdoc}catch{}}}
+function vkReadLineupBundle(){const read=k=>{try{return JSON.parse(localStorage.getItem(k)||'null')}catch{return null}};return {teamA:read('viktoria_u10_test_lineup_A'),teamB:read('viktoria_u10_test_lineup_B'),defaultLineup:read('viktoria_u10_test_lineup'),tacticsLibrary:read('vk_u10_test_tactics_library_v1')||[],activeTacticId:localStorage.getItem('vk_u10_test_active_tactic_id')||''};}
+function vkWriteLineupBundle(v){if(!v||typeof v!=='object')return;const write=(k,x)=>{if(x===null||x===undefined)localStorage.removeItem(k);else localStorage.setItem(k,JSON.stringify(x))};write('viktoria_u10_test_lineup_A',v.teamA);write('viktoria_u10_test_lineup_B',v.teamB);write('viktoria_u10_test_lineup',v.defaultLineup);write('vk_u10_test_tactics_library_v1',v.tacticsLibrary||[]);if(v.activeTacticId)localStorage.setItem('vk_u10_test_active_tactic_id',v.activeTacticId);else localStorage.removeItem('vk_u10_test_active_tactic_id');const f=document.getElementById('managerFrame');if(f&&f.contentWindow){try{f.srcdoc=f.srcdoc}catch{}}}
 /* VK R2 MEDIA LAYER v2 — central media storage for all synced records.
    Local state keeps data URLs for offline compatibility; Supabase stores only R2 refs. */
 const VK_R2_MEDIA_MAP_KEY='vk_r2_media_hash_map_v2';
@@ -1302,52 +1291,6 @@ async function vkResolveCloudConflict(id,resolution){if(vkCurrentMembership?.rol
 // Einzelobjekt-Synchronisierung für alle Datenbereiche.
 // Listen werden anhand ihrer stabilen id synchronisiert; Wörterbücher anhand
 // ihrer Schlüssel. Kleine globale Einstellungen bleiben je Bereich ein Objekt.
-async function vkCreatePreRepairBackup(reason){
- const stamp=Date.now();
- const snapshot=JSON.parse(JSON.stringify(state));
- const db=await vkOpenDB();
- try{
-  await new Promise((resolve,reject)=>{
-   const tx=db.transaction(VK_BACKUP_STORE,'readwrite');
-   tx.objectStore(VK_BACKUP_STORE).put({timestamp:stamp,state:snapshot,reason:reason||'Sicherung vor Datenreparatur'});
-   tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
-  });
- }finally{db.close();}
- return stamp;
-}
-async function vkRepairExerciseIdsBeforeSync(){
- if(!Array.isArray(state.exercises))return {changed:false,removed:0,assigned:0};
- const invalid=state.exercises.some(x=>!x||typeof x!=='object'||Array.isArray(x)||x.id===undefined||x.id===null||String(x.id).trim()==='');
- if(!invalid)return {changed:false,removed:0,assigned:0};
- // Vor jeder automatischen Korrektur den vollständigen lokalen Zustand sichern.
- const backupAt=await vkCreatePreRepairBackup('Automatische Sicherung vor Reparatur ungültiger Übungs-IDs');
- const seen=new Set();let removed=0,assigned=0;
- const repaired=[];
- for(let i=0;i<state.exercises.length;i++){
-  const item=state.exercises[i];
-  // Ein null-/undefinierter Platzhalter enthält keine Übungsdaten und kann
-  // nicht als Übung synchronisiert werden. Die Originalfassung liegt im Backup.
-  if(item===null||item===undefined){removed++;continue;}
-  if(typeof item!=='object'||Array.isArray(item)){
-   // Unbekannte Werte nicht verwerfen: als nachvollziehbaren Eintrag erhalten.
-   const wrapped={id:uid(),name:'Wiederhergestellter Übungseintrag '+(i+1),category:'Sonstiges',description:String(item),images:[],_vkRepairNote:'Ursprünglicher Wert war kein gültiges Übungsobjekt.'};
-   repaired.push(wrapped);assigned++;continue;
-  }
-  const copy={...item};
-  if(copy.id===undefined||copy.id===null||String(copy.id).trim()===''){
-   copy.id=uid();copy._vkRepairNote=(copy._vkRepairNote?copy._vkRepairNote+' ':'')+'Stabile ID bei Synchronisierung ergänzt.';assigned++;
-  }
-  let id=String(copy.id);
-  if(seen.has(id)){
-   copy.id=uid();copy._vkRepairNote=(copy._vkRepairNote?copy._vkRepairNote+' ':'')+'Doppelte ID erkannt; für diesen Eintrag wurde eine neue ID vergeben.';id=String(copy.id);assigned++;
-  }
-  seen.add(id);repaired.push(copy);
- }
- state.exercises=repaired;
- await vkPutState(state);
- console.warn('Übungsdaten vor Synchronisierung repariert:',{removed,assigned,backupAt});
- return {changed:true,removed,assigned,backupAt};
-}
 function vkSyncEntries(c, value){
  if(c.special==='settings'||c.special==='lineups') return [{id:'main',value:vkClone(value)}];
  if(Array.isArray(value)){
@@ -1435,34 +1378,27 @@ async function vkGetRemoteRecords(meta,changes){
  }
  if(!changes.length){vkSyncSetStage('Inkrementeller Abgleich · Löschmarkierungen prüfen');}
  else {vkSyncSetStage('Inkrementeller Abgleich · '+changes.length+' Änderungen prüfen');}
- // Im Normalbetrieb werden ausschließlich Datensätze abgefragt, die im
- // Änderungsprotokoll seit dem letzten bestätigten Cursor stehen.
- // Ein vollständiger Scan aller Soft-Deletes ist nur noch eine Sicherheits-
- // kontrolle alle 24 Stunden (und nicht bei jedem Öffnen/Realtime-Ereignis).
+ // Löschungen zusätzlich unabhängig vom Änderungsprotokoll abfragen.
+ // So kann ein Gerät eine Soft-Delete-Markierung nicht verpassen, falls
+ // ein Logeintrag wegen abweichender record_table-/record_id-Werte nicht
+ // auf den app_records-Datensatz aufgelöst werden konnte.
  const changedRows=changes.length?await vkGetChangedRecordRows(changes):[];
- const now=Date.now(),tombstoneCheckInterval=24*60*60*1000;
- const shouldCheckTombstones=!meta.lastTombstoneCheckAt ||
-   now-Number(meta.lastTombstoneCheckAt)>=tombstoneCheckInterval;
+ const visible=vkVisibleSyncRecords().map(c=>c.type);
+ const hidden=VK_SYNC_RECORDS.map(c=>c.type).filter(t=>!visible.includes(t));
  const tombstones=[];
- if(shouldCheckTombstones){
-  const visible=vkVisibleSyncRecords().map(c=>c.type);
-  const hidden=VK_SYNC_RECORDS.map(c=>c.type).filter(t=>!visible.includes(t));
-  for(const type of [...visible,...hidden]){
-   let from=0;const pageSize=50;
-   while(true){
-    vkSyncSetStage('Sicherheitsprüfung Löschmarkierungen: '+type+' · ab '+(from+1));
-    const fields=visible.includes(type)
-     ?'record_type,record_id,area_code,data,version,deleted_at,updated_at'
-     :'record_type,record_id,version,deleted_at';
-    const {data,error}=await vkSupabase.from('app_records').select(fields)
-     .eq('team_id',vkCurrentMembership.team_id).eq('record_type',type)
-     .not('deleted_at','is',null).order('record_id',{ascending:true}).range(from,from+pageSize-1);
-    if(error)throw new Error('Löschmarkierungen '+type+' konnten nicht geprüft werden: '+vkSyncErrorText(error));
-    const batch=data||[];tombstones.push(...batch);if(batch.length<pageSize)break;from+=pageSize;
-   }
+ for(const type of [...visible,...hidden]){
+  let from=0;const pageSize=20;
+  while(true){
+   vkSyncSetStage('Löschmarkierungen prüfen: '+type+' · ab '+(from+1));
+   const fields=visible.includes(type)
+    ?'record_type,record_id,area_code,data,version,deleted_at,updated_at'
+    :'record_type,record_id,version,deleted_at';
+   const {data,error}=await vkSupabase.from('app_records').select(fields)
+    .eq('team_id',vkCurrentMembership.team_id).eq('record_type',type)
+    .not('deleted_at','is',null).order('record_id',{ascending:true}).range(from,from+pageSize-1);
+   if(error)throw new Error('Löschmarkierungen '+type+' konnten nicht geprüft werden: '+vkSyncErrorText(error));
+   const batch=data||[];tombstones.push(...batch);if(batch.length<pageSize)break;from+=pageSize;
   }
-  // Wird erst mit dem erfolgreichen Sync-Lauf dauerhaft gespeichert.
-  meta.lastTombstoneCheckAt=now;
  }
  const byKey=new Map();
  for(const row of [...changedRows,...tombstones])byKey.set(String(row.record_type)+'|'+String(row.record_id),row);
@@ -1515,15 +1451,7 @@ async function vkSyncGenericType(c,remoteRows,meta){
  r.items=r.items||{};
  const rows=(remoteRows||[]).filter(x=>x.record_type===c.type);
  const remoteById=new Map(rows.map(x=>[String(x.record_id),x]));
- let localValue=vkGetSyncValue(c);
- if(c.type==='exercises'){
-  const repair=await vkRepairExerciseIdsBeforeSync();
-  if(repair.changed){
-   localValue=vkGetSyncValue(c);
-   const note='Übungsdaten geprüft: '+repair.assigned+' ID(s) ergänzt'+(repair.removed?' · '+repair.removed+' leere Platzhalter entfernt':'')+'. Sicherheitskopie wurde erstellt.';
-   vkSyncStatus(note);
-  }
- }
+ const localValue=vkGetSyncValue(c);
  const localEntries=vkSyncEntries(c,localValue);
  const localById=new Map(localEntries.map(x=>[x.id,x.value]));
  const result=new Map(localById);
@@ -1632,38 +1560,40 @@ async function vkRunCloudSyncOnce(manual=false){
   vkSyncSetStage('Berechtigungen und Löschmarkierungen abgleichen');
   await vkApplyInaccessibleTombstones(remoteRows,meta);
   const visible=vkVisibleSyncRecords();
-  const failedAreas=[];
+  const areaErrors=[];
   vkCloudApplyingRemote=true;
-  for(const c of visible){
-   try{
+  try{
+   for(const c of visible){
     vkSyncStatus('Synchronisiere '+c.type+' …');
-    await vkSyncGenericType(c,remoteRows,meta);
-   }catch(areaError){
-    // Fehler eines Datenbereichs dürfen die übrigen Bereiche nicht blockieren.
-    // Der globale Change-Cursor wird bei Teilfehlern bewusst NICHT erhöht:
-    // So bleiben Änderungen des fehlerhaften Bereichs beim nächsten Lauf erneut abrufbar.
-    failedAreas.push({type:c.type,error:areaError});
-    console.error('Cloud-Synchronisierung: Bereich übersprungen; erneuter Versuch folgt:',c.type,areaError);
+    try{
+     await vkSyncGenericType(c,remoteRows,meta);
+    }catch(areaError){
+     // Ein Bereich darf die übrigen Bereiche nicht blockieren.
+     // Bereits gesicherte Teilergebnisse bleiben lokal erhalten.
+     const message=vkSyncErrorText(areaError);
+     areaErrors.push({type:c.type,message});
+     console.error('Cloud-Synchronisierung: Bereich übersprungen; wird erneut versucht:',c.type,areaError);
+     try{await vkPutSyncMeta(meta);}catch(metaError){console.error('Sync-Metadaten konnten nach Bereichsfehler nicht gesichert werden:',metaError);}
+    }
    }
-  }
-  vkCloudApplyingRemote=false;
+  }finally{vkCloudApplyingRemote=false;}
   await vkPutState(state);renderAll();
-  if(!failedAreas.length){
-   // Cursor nur erhöhen, wenn alle sichtbaren Bereiche erfolgreich verarbeitet wurden.
-   // Während des Syncs neu eingetroffene Änderungen bleiben für den nächsten Durchlauf sichtbar.
+  // Den globalen Änderungs-Cursor nur erhöhen, wenn ALLE sichtbaren Bereiche
+  // erfolgreich waren. Bei Teilfehlern werden die ausstehenden Änderungen beim
+  // nächsten Lauf erneut gelesen; erfolgreiche Bereiche sind durch ihre
+  // gespeicherten Baselines idempotent und werden nicht erneut hochgeladen.
+  if(areaErrors.length===0){
    if(pendingChanges.length)meta.lastChangeId=Math.max(meta.lastChangeId||0,...pendingChanges.map(x=>Number(x.id)||0));
    meta.initialized=true;
-  }
-  await vkPutSyncMeta(meta);
-  await vkSupabase.from('sync_devices').update({
-   last_pulled_change_id:meta.lastChangeId||0,last_seen_at:new Date().toISOString()
-  }).eq('team_id',vkCurrentMembership.team_id).eq('user_id',vkCurrentUser.id).eq('device_key',vkDeviceKey());
-  if(failedAreas.length){
-   const names=failedAreas.map(x=>x.type).join(', ');
-   const details=failedAreas.map(x=>x.type+': '+vkSyncErrorText(x.error)).join(' | ');
-   vkSyncStatus('Teilweise synchronisiert · Fehler in: '+names+'. Andere Bereiche wurden weiter synchronisiert. Erneuter Versuch beim nächsten Lauf. '+details,true);
-  }else{
+   await vkPutSyncMeta(meta);
+   await vkSupabase.from('sync_devices').update({
+    last_pulled_change_id:meta.lastChangeId||0,last_seen_at:new Date().toISOString()
+   }).eq('team_id',vkCurrentMembership.team_id).eq('user_id',vkCurrentUser.id).eq('device_key',vkDeviceKey());
    vkSyncStatus('Synchronisiert · '+new Date().toLocaleTimeString('de-DE'));
+  }else{
+   const summary=areaErrors.map(x=>x.type+': '+x.message).join(' | ');
+   vkSyncStatus('Teilweise synchronisiert · '+(visible.length-areaErrors.length)+'/'+visible.length+' Bereiche erfolgreich · Fehler: '+summary,true);
+   if(manual)alert('Teilweise synchronisiert. Die übrigen Bereiche wurden weiter synchronisiert. Fehlerhafte Bereiche werden erneut versucht:\n'+summary);
   }
  }catch(e){
   vkCloudApplyingRemote=false;console.error('Cloud-Synchronisierung fehlgeschlagen. Letzter Schritt:',vkSyncDiagnosticStage,e);
@@ -1870,29 +1800,9 @@ async function vkInitialize(){
   if(Array.isArray(items))state.principleLibrary[phase]=items.filter(item=>item&&typeof item==='object'&&!Array.isArray(item));
   else state.principleLibrary[phase]=[];
  }
- // Fehlende stabile IDs reparieren, ohne Datensätze zu entfernen.
- // Einmalig vor der Cloud-Synchronisierung IDs vergeben und den Originalzustand sichern.
- let vkAssignedMissingIds=false;
- for(const key of vkListKeys){
-  if(!Array.isArray(state[key]))continue;
-  for(const item of state[key]){
-   if(item&&typeof item==='object'&&!Array.isArray(item)&&(item.id===undefined||item.id===null||String(item.id).trim()==='')){
-    item.id=uid();
-    vkAssignedMissingIds=true;
-   }
-  }
- }
- if(vkRemovedInvalidListItems||vkAssignedMissingIds){
-  try{
-   const db=await vkOpenDB();
-   await new Promise((resolve,reject)=>{
-    const tx=db.transaction(VK_BACKUP_STORE,'readwrite');
-    tx.objectStore(VK_BACKUP_STORE).put({timestamp:Date.now(),state:vkPreCleanSnapshot||JSON.parse(JSON.stringify(state)),reason:vkAssignedMissingIds?'pre-stable-id-repair':'pre-invalid-entry-cleanup'});
-    tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
-   });
-   db.close();
-  }catch(e){console.warn('Sicherheitskopie vor Datenreparatur konnte nicht erstellt werden',e);throw new Error('Datenreparatur abgebrochen: Sicherheitskopie konnte nicht erstellt werden. '+(e?.message||e));}
-  await vkPutState(state);
+ if(vkRemovedInvalidListItems){
+  try{const db=await vkOpenDB();await new Promise((resolve,reject)=>{const tx=db.transaction(VK_BACKUP_STORE,'readwrite');tx.objectStore(VK_BACKUP_STORE).put({timestamp:Date.now(),state:vkPreCleanSnapshot||JSON.parse(JSON.stringify(state)),reason:'pre-invalid-entry-cleanup'});tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)});db.close();}catch(e){console.warn('Sicherheitskopie vor Bereinigung konnte nicht erstellt werden',e);}
+  try{await vkPutState(state);}catch(e){console.warn('Bereinigte Listen konnten nicht gespeichert werden',e);}
  }
  // Keine automatische Bereinigung beim App-Start: vermeidet zusätzliche IndexedDB-Last.
  // Normalize the exercises AFTER loading the persisted IndexedDB state, not before.
