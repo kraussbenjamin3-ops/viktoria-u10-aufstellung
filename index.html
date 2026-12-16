@@ -994,8 +994,19 @@ function vkStable(v){if(v===undefined)return 'undefined';if(v===null||typeof v!=
 function vkSyncValueEmpty(v){if(v===null||v===undefined)return true;if(Array.isArray(v))return v.length===0;if(typeof v==='object')return Object.keys(v).length===0;return false;}
 async function vkGetSyncMeta(){const db=await vkOpenDB();return new Promise((resolve,reject)=>{const tx=db.transaction(VK_SYNC_META_STORE,'readonly'),r=tx.objectStore(VK_SYNC_META_STORE).get('meta');r.onsuccess=()=>resolve(r.result||{initialized:false,records:{},lastChangeId:0});r.onerror=()=>reject(r.error);tx.oncomplete=()=>db.close();tx.onerror=()=>{db.close();reject(tx.error)}})}
 async function vkPutSyncMeta(meta){const db=await vkOpenDB();return new Promise((resolve,reject)=>{const tx=db.transaction(VK_SYNC_META_STORE,'readwrite');tx.objectStore(VK_SYNC_META_STORE).put(meta,'meta');tx.oncomplete=()=>{db.close();resolve()};tx.onerror=()=>{db.close();reject(tx.error)};tx.onabort=()=>{db.close();reject(tx.error)}})}
-function vkReadLineupBundle(){const read=k=>{try{return JSON.parse(localStorage.getItem(k)||'null')}catch{return null}};return {teamA:read('viktoria_u10_test_lineup_A'),teamB:read('viktoria_u10_test_lineup_B'),defaultLineup:read('viktoria_u10_test_lineup'),tacticsLibrary:read('vk_u10_test_tactics_library_v1')||[],activeTacticId:localStorage.getItem('vk_u10_test_active_tactic_id')||''};}
-function vkWriteLineupBundle(v){if(!v||typeof v!=='object')return;const write=(k,x)=>{if(x===null||x===undefined)localStorage.removeItem(k);else localStorage.setItem(k,JSON.stringify(x))};write('viktoria_u10_test_lineup_A',v.teamA);write('viktoria_u10_test_lineup_B',v.teamB);write('viktoria_u10_test_lineup',v.defaultLineup);write('vk_u10_test_tactics_library_v1',v.tacticsLibrary||[]);if(v.activeTacticId)localStorage.setItem('vk_u10_test_active_tactic_id',v.activeTacticId);else localStorage.removeItem('vk_u10_test_active_tactic_id');const f=document.getElementById('managerFrame');if(f&&f.contentWindow){try{f.srcdoc=f.srcdoc}catch{}}}
+function vkReadLineupBundle(){
+ const read=k=>{try{return JSON.parse(localStorage.getItem(k)||'null')}catch{return null}};
+ let tacticsLibrary=read('vk_u10_test_tactics_library_v1');
+ if(!Array.isArray(tacticsLibrary))tacticsLibrary=[];
+ // Alte/unterbrochene Speicherstände können leere null-Platzhalter enthalten.
+ // Diese besitzen keine Taktikdaten und dürfen die Manager-Ansicht nicht abbrechen.
+ const cleanTactics=tacticsLibrary.filter(x=>x&&typeof x==='object'&&!Array.isArray(x));
+ if(cleanTactics.length!==tacticsLibrary.length){
+  try{const backupKey='vk_u10_tactics_library_pre_null_repair_v1';if(!localStorage.getItem(backupKey))localStorage.setItem(backupKey,JSON.stringify({savedAt:new Date().toISOString(),value:tacticsLibrary}));localStorage.setItem('vk_u10_test_tactics_library_v1',JSON.stringify(cleanTactics));}catch(e){console.warn('Taktikbibliothek konnte nicht automatisch bereinigt werden; Original bleibt erhalten.',e);}
+ }
+ return {teamA:read('viktoria_u10_test_lineup_A'),teamB:read('viktoria_u10_test_lineup_B'),defaultLineup:read('viktoria_u10_test_lineup'),tacticsLibrary:cleanTactics,activeTacticId:localStorage.getItem('vk_u10_test_active_tactic_id')||''};
+}
+function vkWriteLineupBundle(v){if(!v||typeof v!=='object')return;const write=(k,x)=>{if(x===null||x===undefined)localStorage.removeItem(k);else localStorage.setItem(k,JSON.stringify(x))};write('viktoria_u10_test_lineup_A',v.teamA);write('viktoria_u10_test_lineup_B',v.teamB);write('viktoria_u10_test_lineup',v.defaultLineup);const tactics=Array.isArray(v.tacticsLibrary)?v.tacticsLibrary.filter(x=>x&&typeof x==='object'&&!Array.isArray(x)):[];write('vk_u10_test_tactics_library_v1',tactics);if(v.activeTacticId)localStorage.setItem('vk_u10_test_active_tactic_id',v.activeTacticId);else localStorage.removeItem('vk_u10_test_active_tactic_id');const f=document.getElementById('managerFrame');if(f&&f.contentWindow){try{f.srcdoc=f.srcdoc}catch{}}}
 /* VK R2 MEDIA LAYER v2 — central media storage for all synced records.
    Local state keeps data URLs for offline compatibility; Supabase stores only R2 refs. */
 const VK_R2_MEDIA_MAP_KEY='vk_r2_media_hash_map_v2';
