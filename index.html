@@ -1122,7 +1122,20 @@ async function vkApplyInaccessibleTombstones(remoteRows,meta){
  return changed;
 }
 async function vkRegisterSyncDevice(meta){const payload={team_id:vkCurrentMembership.team_id,user_id:vkCurrentUser.id,device_key:vkDeviceKey(),device_name:'Browsergerät',last_seen_at:new Date().toISOString(),last_pulled_change_id:meta.lastChangeId||0};const {data,error}=await vkSupabase.from('sync_devices').upsert(payload,{onConflict:'team_id,user_id,device_key'}).select('id,last_pulled_change_id').single();if(error)throw error;return data;}
-async function vkReadChangeCursor(meta){const {data,error}=await vkSupabase.from('sync_changes').select('id,area_code').eq('team_id',vkCurrentMembership.team_id).gt('id',meta.lastChangeId||0).order('id',{ascending:true}).limit(500);if(error)throw error;return data||[];}
+async function vkReadChangeCursor(meta){
+ // Das Änderungsprotokoll speichert record_id, aber keine record_type.
+ // Deshalb werden die betroffenen IDs anschließend in app_records aufgelöst.
+ const all=[];let from=0;const pageSize=500;
+ while(true){
+  const {data,error}=await vkSupabase.from('sync_changes')
+   .select('id,record_table,record_id,record_version,operation,area_code')
+   .eq('team_id',vkCurrentMembership.team_id).gt('id',meta.lastChangeId||0)
+   .order('id',{ascending:true}).range(from,from+pageSize-1);
+  if(error)throw new Error('Änderungsprotokoll konnte nicht gelesen werden: '+vkSyncErrorText(error));
+  const batch=data||[];all.push(...batch);if(batch.length<pageSize)break;from+=pageSize;
+ }
+ return all;
+}
 async function vkApplyRemoteRecord(c,row,meta){const r=meta.records[c.type]||(meta.records[c.type]={version:0,baseline:null,pendingConflictId:null});const val=row?.deleted_at?vkClone(c.fallback()):(row?.data?.value!==undefined?row.data.value:vkClone(c.fallback()));const local=await vkToLocalMedia(val);vkSetSyncValue(c,local);r.version=row?.version||0;r.baseline=vkClone(val);r.pendingConflictId=null;r.pendingValue=null;}
 function vkMergeSyncValue(base,local,remote){
  const eq=(a,b)=>vkStable(a)===vkStable(b);
@@ -1325,15 +1338,47 @@ async function vkReadAllRecordRows(types, fields='record_type,record_id,area_cod
  }
  return all;
 }
-async function vkGetRemoteRecords(){
+async function vkGetChangedRecordRows(changes){
  const visible=vkVisibleSyncRecords().map(c=>c.type);
- const all=VK_SYNC_RECORDS.map(c=>c.type);
- const hidden=all.filter(t=>!visible.includes(t));
- const [shown,hiddenRows]=await Promise.all([
-  visible.length?vkReadAllRecordRows(visible):Promise.resolve([]),
-  hidden.length?vkReadAllRecordRows(hidden,'record_type,record_id,version,deleted_at'):Promise.resolve([])
- ]);
- return shown.concat(hiddenRows.filter(x=>x.deleted_at));
+ const hidden=VK_SYNC_RECORDS.map(c=>c.type).filter(t=>!visible.includes(t));
+ const ids=[...new Set((changes||[]).filter(x=>x.record_table==='app_records'&&x.record_id).map(x=>String(x.record_id)))];
+ const rows=[];const chunkSize=20;
+ for(let i=0;i<ids.length;i+=chunkSize){
+  const chunk=ids.slice(i,i+chunkSize);
+  if(visible.length){
+   vkSyncSetStage('Änderungen abrufen · Datensätze '+(i+1)+'–'+Math.min(i+chunkSize,ids.length));
+   const {data,error}=await vkSupabase.from('app_records')
+    .select('record_type,record_id,area_code,data,version,deleted_at,updated_at')
+    .eq('team_id',vkCurrentMembership.team_id).in('record_type',visible).in('record_id',chunk);
+   if(error)throw new Error('Geänderte Datensätze konnten nicht geladen werden: '+vkSyncErrorText(error));
+   rows.push(...(data||[]));
+  }
+  if(hidden.length){
+   const {data,error}=await vkSupabase.from('app_records')
+    .select('record_type,record_id,version,deleted_at')
+    .eq('team_id',vkCurrentMembership.team_id).in('record_type',hidden).in('record_id',chunk).not('deleted_at','is',null);
+   if(error)throw new Error('Löschmarkierungen konnten nicht geladen werden: '+vkSyncErrorText(error));
+   rows.push(...(data||[]));
+  }
+ }
+ return rows;
+}
+async function vkGetRemoteRecords(meta,changes){
+ // Vollabgleich nur beim ersten Lauf bzw. wenn noch kein sicherer Cursor existiert.
+ if(!meta.initialized||!Number(meta.lastChangeId||0)){
+  vkSyncSetStage('Erstabgleich · Cloud-Datensätze abrufen');
+  const visible=vkVisibleSyncRecords().map(c=>c.type);
+  const all=VK_SYNC_RECORDS.map(c=>c.type);
+  const hidden=all.filter(t=>!visible.includes(t));
+  const [shown,hiddenRows]=await Promise.all([
+   visible.length?vkReadAllRecordRows(visible):Promise.resolve([]),
+   hidden.length?vkReadAllRecordRows(hidden,'record_type,record_id,version,deleted_at'):Promise.resolve([])
+  ]);
+  return shown.concat(hiddenRows.filter(x=>x.deleted_at));
+ }
+ if(!changes.length){vkSyncSetStage('Inkrementeller Abgleich · keine Cloud-Änderungen');return [];}
+ vkSyncSetStage('Inkrementeller Abgleich · '+changes.length+' Änderungen prüfen');
+ return await vkGetChangedRecordRows(changes);
 }
 async function vkApplyInaccessibleTombstones(remoteRows,meta){
  const visible=new Set(vkVisibleSyncRecords().map(c=>c.type)); let changed=false;
@@ -1485,9 +1530,9 @@ async function vkRunCloudSyncOnce(manual=false){
   await vkRegisterSyncDevice(meta);
   await vkPutSyncMeta(meta);
   vkSyncSetStage('Änderungsstand lesen');
-  await vkReadChangeCursor(meta);
+  const pendingChanges=await vkReadChangeCursor(meta);
   vkSyncSetStage('Cloud-Datensätze abrufen');
-  const remoteRows=await vkGetRemoteRecords();
+  const remoteRows=await vkGetRemoteRecords(meta,pendingChanges);
   vkSyncSetStage('Berechtigungen und Löschmarkierungen abgleichen');
   await vkApplyInaccessibleTombstones(remoteRows,meta);
   const visible=vkVisibleSyncRecords();
@@ -1498,9 +1543,10 @@ async function vkRunCloudSyncOnce(manual=false){
   }
   vkCloudApplyingRemote=false;
   await vkPutState(state);renderAll();
-  vkSyncSetStage('Abschließenden Änderungsstand lesen');
-  const latest=await vkReadChangeCursor(meta);
-  if(latest.length)meta.lastChangeId=Math.max(meta.lastChangeId||0,...latest.map(x=>Number(x.id)||0));
+  // Cursor nur bis zu den Änderungen vorschieben, die dieser Lauf tatsächlich
+  // verarbeitet hat. Während des Syncs neu eingetroffene Änderungen bleiben
+  // dadurch für den nächsten Durchlauf sichtbar.
+  if(pendingChanges.length)meta.lastChangeId=Math.max(meta.lastChangeId||0,...pendingChanges.map(x=>Number(x.id)||0));
   meta.initialized=true;
   await vkPutSyncMeta(meta);
   await vkSupabase.from('sync_devices').update({
