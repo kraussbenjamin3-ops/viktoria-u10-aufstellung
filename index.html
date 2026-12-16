@@ -994,8 +994,8 @@ function vkStable(v){if(v===undefined)return 'undefined';if(v===null||typeof v!=
 function vkSyncValueEmpty(v){if(v===null||v===undefined)return true;if(Array.isArray(v))return v.length===0;if(typeof v==='object')return Object.keys(v).length===0;return false;}
 async function vkGetSyncMeta(){const db=await vkOpenDB();return new Promise((resolve,reject)=>{const tx=db.transaction(VK_SYNC_META_STORE,'readonly'),r=tx.objectStore(VK_SYNC_META_STORE).get('meta');r.onsuccess=()=>resolve(r.result||{initialized:false,records:{},lastChangeId:0});r.onerror=()=>reject(r.error);tx.oncomplete=()=>db.close();tx.onerror=()=>{db.close();reject(tx.error)}})}
 async function vkPutSyncMeta(meta){const db=await vkOpenDB();return new Promise((resolve,reject)=>{const tx=db.transaction(VK_SYNC_META_STORE,'readwrite');tx.objectStore(VK_SYNC_META_STORE).put(meta,'meta');tx.oncomplete=()=>{db.close();resolve()};tx.onerror=()=>{db.close();reject(tx.error)};tx.onabort=()=>{db.close();reject(tx.error)}})}
-function vkReadLineupBundle(){const read=k=>{try{return JSON.parse(localStorage.getItem(k)||'null')}catch{return null}};return {teamA:read('viktoria_u10_test_lineup_A'),teamB:read('viktoria_u10_test_lineup_B'),defaultLineup:read('viktoria_u10_test_lineup'),tacticsLibrary:read('vk_u10_test_tactics_library_v1')||[],activeTacticId:localStorage.getItem('vk_u10_test_active_tactic_id')||''};}
-function vkWriteLineupBundle(v){if(!v||typeof v!=='object')return;const write=(k,x)=>{if(x===null||x===undefined)localStorage.removeItem(k);else localStorage.setItem(k,JSON.stringify(x))};write('viktoria_u10_test_lineup_A',v.teamA);write('viktoria_u10_test_lineup_B',v.teamB);write('viktoria_u10_test_lineup',v.defaultLineup);write('vk_u10_test_tactics_library_v1',v.tacticsLibrary||[]);if(v.activeTacticId)localStorage.setItem('vk_u10_test_active_tactic_id',v.activeTacticId);else localStorage.removeItem('vk_u10_test_active_tactic_id');const f=document.getElementById('managerFrame');if(f&&f.contentWindow){try{f.srcdoc=f.srcdoc}catch{}}}
+function vkReadLineupBundle(){const read=k=>{try{return JSON.parse(localStorage.getItem(k)||'null')}catch{return null}};const raw=read('vk_u10_test_tactics_library_v1');const tacticsLibrary=Array.isArray(raw)?raw.filter(x=>x&&typeof x==='object'&&!Array.isArray(x)):[];return {teamA:read('viktoria_u10_test_lineup_A'),teamB:read('viktoria_u10_test_lineup_B'),defaultLineup:read('viktoria_u10_test_lineup'),tacticsLibrary,activeTacticId:localStorage.getItem('vk_u10_test_active_tactic_id')||''};}
+function vkWriteLineupBundle(v){if(!v||typeof v!=='object')return;const write=(k,x)=>{if(x===null||x===undefined)localStorage.removeItem(k);else localStorage.setItem(k,JSON.stringify(x))};const tactics=Array.isArray(v.tacticsLibrary)?v.tacticsLibrary.filter(x=>x&&typeof x==='object'&&!Array.isArray(x)):[];write('viktoria_u10_test_lineup_A',v.teamA);write('viktoria_u10_test_lineup_B',v.teamB);write('viktoria_u10_test_lineup',v.defaultLineup);write('vk_u10_test_tactics_library_v1',tactics);if(v.activeTacticId)localStorage.setItem('vk_u10_test_active_tactic_id',v.activeTacticId);else localStorage.removeItem('vk_u10_test_active_tactic_id');/* Do not reload the embedded lineup editor during sync: its UI lifecycle must not run inside the sync transaction. */}
 /* VK R2 MEDIA LAYER v2 — central media storage for all synced records.
    Local state keeps data URLs for offline compatibility; Supabase stores only R2 refs. */
 const VK_R2_MEDIA_MAP_KEY='vk_r2_media_hash_map_v2';
@@ -1451,10 +1451,13 @@ async function vkSyncGenericType(c,remoteRows,meta){
  r.items=r.items||{};
  const rows=(remoteRows||[]).filter(x=>x.record_type===c.type);
  const remoteById=new Map(rows.map(x=>[String(x.record_id),x]));
+ vkSyncSetStage('Bereich vorbereiten: '+c.type+' · lokale Daten lesen');
  const localValue=vkGetSyncValue(c);
+ vkSyncSetStage('Bereich vorbereiten: '+c.type+' · Einträge prüfen');
  const localEntries=vkSyncEntries(c,localValue);
  const localById=new Map(localEntries.map(x=>[x.id,x.value]));
  const result=new Map(localById);
+ vkSyncSetStage('Bereich vorbereiten: '+c.type+' · Cloud-Abgleich vorbereiten');
  let checkpointOps=0;
  const checkpoint=async(force=false)=>{
   if(!force&&checkpointOps<3)return;
@@ -1536,8 +1539,10 @@ async function vkSyncGenericType(c,remoteRows,meta){
   checkpointOps++;
   await checkpoint();
  }
+ vkSyncSetStage('Bereich abschließen: '+c.type+' · Daten zusammensetzen');
  const assembled=vkSyncAssemble(c,result);
  vkSetSyncValue(c,assembled);
+ vkSyncSetStage('Bereich abschließen: '+c.type+' · lokal speichern');
  await vkPutState(state);
  await vkPutSyncMeta(meta);
 }
@@ -1577,7 +1582,12 @@ async function vkRunCloudSyncOnce(manual=false){
     }
    }
   }finally{vkCloudApplyingRemote=false;}
-  await vkPutState(state);renderAll();
+  await vkPutState(state);
+  const renderErrors=renderAll();
+  // Ein Darstellungsfehler in einer einzelnen Ansicht ist kein Cloud-Sync-Fehler.
+  // Die Datenbereiche wurden bereits separat verarbeitet; deshalb darf er den
+  // bestätigten Cloud-Änderungsstand nicht zurückhalten. Die betroffene Ansicht
+  // wird bei der nächsten normalen Darstellung erneut aufgebaut.
   // Den globalen Änderungs-Cursor nur erhöhen, wenn ALLE sichtbaren Bereiche
   // erfolgreich waren. Bei Teilfehlern werden die ausstehenden Änderungen beim
   // nächsten Lauf erneut gelesen; erfolgreiche Bereiche sind durch ihre
@@ -1589,7 +1599,7 @@ async function vkRunCloudSyncOnce(manual=false){
    await vkSupabase.from('sync_devices').update({
     last_pulled_change_id:meta.lastChangeId||0,last_seen_at:new Date().toISOString()
    }).eq('team_id',vkCurrentMembership.team_id).eq('user_id',vkCurrentUser.id).eq('device_key',vkDeviceKey());
-   vkSyncStatus('Synchronisiert · '+new Date().toLocaleTimeString('de-DE'));
+   vkSyncStatus((renderErrors.length?'Synchronisiert · Ansicht mit Darstellungsfehler: '+renderErrors.map(x=>x.name+' ('+x.message+')').join(' | '):'Synchronisiert')+' · '+new Date().toLocaleTimeString('de-DE'),renderErrors.length>0);
   }else{
    const summary=areaErrors.map(x=>x.type+': '+x.message).join(' | ');
    vkSyncStatus('Teilweise synchronisiert · '+(visible.length-areaErrors.length)+'/'+visible.length+' Bereiche erfolgreich · Fehler: '+summary,true);
@@ -1734,7 +1744,17 @@ function lineup(){el('lineup').innerHTML=`<div class="grid"><div class="card spa
 function appConfirm(message, onConfirm, title='Aktion bestätigen'){let old=document.getElementById('app-confirm-overlay');if(old)old.remove();let box=document.createElement('div');box.id='app-confirm-overlay';box.className='edit-modal-backdrop';box.innerHTML=`<div class="edit-modal" role="dialog" aria-modal="true"><h2>${esc(title)}</h2><p>${esc(message)}</p><div class="actions"><button id="app-confirm-cancel">Abbrechen</button><button id="app-confirm-ok" class="primary">Bestätigen</button></div></div>`;document.body.append(box);box.querySelector('#app-confirm-cancel').onclick=()=>box.remove();box.querySelector('#app-confirm-ok').onclick=()=>{box.remove();onConfirm()};box.addEventListener('click',e=>{if(e.target===box)box.remove()})}
 function showToast(msg){let t=document.getElementById('app-toast');if(!t){t=document.createElement('div');t.id='app-toast';t.style.cssText='position:fixed;bottom:20px;left:12px;right:12px;background:#222;border:1px solid #555;padding:14px;border-radius:12px;z-index:10000';document.body.append(t)}t.textContent=msg;setTimeout(()=>t.remove(),3500)}
 function autoUpdateTrainingStatuses(){const todayKey=iso(today),weekStart=new Date(today);weekStart.setHours(0,0,0,0);weekStart.setDate(weekStart.getDate()-((weekStart.getDay()+6)%7));const weekEnd=new Date(weekStart);weekEnd.setDate(weekEnd.getDate()+6);const startKey=iso(weekStart),endKey=iso(weekEnd);let changed=false;for(const s of (state.sessions||[])){if(s.template||!s.date||s.status==='Archiviert')continue;if(s.date<todayKey){if(s.status!=='Durchgeführt'){s.status='Durchgeführt';changed=true;}}else if(s.date>=startKey&&s.date<=endKey&&s.status==='Entwurf'){s.status='Geplant';changed=true;}}if(changed)persistState();}
-function renderAll(){autoUpdateTrainingStatuses();dashboard();training();exercises();development();matches();team();season();tasks();settings();lineup()}
+function renderAll(){
+ // Jede Ansicht wird separat gerendert. Ein fehlerhafter Eintrag in einer
+ // Ansicht (z.B. eine alte Taktik ohne category) darf weder andere Ansichten
+ // noch den Abschluss der Cloud-Synchronisierung blockieren.
+ const jobs=[['Trainingsstatus',autoUpdateTrainingStatuses],['Cockpit',dashboard],['Trainingsplanung',training],['Übungsdatenbank',exercises],['Spielerentwicklung',development],['Spieltage',matches],['Mannschaft',team],['Saisonplanung',season],['Aufgaben',tasks],['Einstellungen',settings],['Aufstellung',lineup]];
+ const errors=[];
+ for(const [name,fn] of jobs){try{fn();}catch(err){errors.push({name,message:err?.message||String(err)});console.error('Ansicht konnte nicht gerendert werden:',name,err);}}
+ window.vkLastRenderErrors=errors;
+ if(errors.length)console.warn('Einige Ansichten sind vorübergehend nicht verfügbar:',errors);
+ return errors;
+}
 window.addEventListener('message',e=>{if(e.data&&e.data.type==='vkMatchListRequest'){try{e.source?.postMessage({type:'vkMatchListReply',matches:(state.matches||[]).map(m=>({id:m.id,date:m.date,opponent:m.opponent,type:m.type}))},'*')}catch(err){}return;}let d=e.data;if(!d||d.type!=='vkLineupImageSaved'||!d.matchId||!['A','B'].includes(d.team)||!d.data)return;let m=state.matches.find(x=>String(x.id)===String(d.matchId));if(!m){showToast('Spiel nicht mehr gefunden – Bild nicht gespeichert');return;}m.lineupImages=m.lineupImages||{};m.lineupImages[d.team]=d.data;save();if(el('matches')?.classList.contains('active'))matchDetail(m.id);showToast('Aufstellung Team '+d.team+' im Spiel gespeichert');});
 function normalizeExerciseBulletText(value){
  if(typeof value!=="string"||!value.trim())return value;
