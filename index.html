@@ -1163,6 +1163,86 @@ function vkMergeSyncValue(base,local,remote){
  // Bei gleichzeitig geänderten gleichen Feldern gewinnt die zuletzt übertragene lokale Änderung.
  return vkClone(local);
 }
+// Trainings werden einzeln gespeichert, damit ein großer Trainingsbereich
+// nicht mehr als ein einziger JSONB-Datensatz den gesamten Sync blockiert.
+async function vkPushOneSession(session,entry){
+ const value=await vkToCloudMedia(session,'training');
+ const changeId=crypto.randomUUID?crypto.randomUUID():('vkchange_'+Date.now()+'_'+Math.random().toString(36).slice(2));
+ const {data,error}=await vkSupabase.rpc('vk_sync_apply_change',{p_team_id:vkCurrentMembership.team_id,p_record_type:'sessions',p_record_id:String(session.id),p_area_code:'training',p_operation:'upsert',p_expected_version:entry.version||0,p_data:{value},p_client_change_id:changeId});
+ if(error)throw error;
+ if(data?.status!=='applied')throw new Error('Training '+session.name+' wurde nicht übernommen: '+JSON.stringify(data));
+ entry.version=Number(data.version||entry.version||1);entry.baseline=vkClone(value);entry.deleted=false;
+}
+async function vkDeleteOneSession(id,entry){
+ const changeId=crypto.randomUUID?crypto.randomUUID():('vkchange_'+Date.now()+'_'+Math.random().toString(36).slice(2));
+ const {data,error}=await vkSupabase.rpc('vk_sync_apply_change',{p_team_id:vkCurrentMembership.team_id,p_record_type:'sessions',p_record_id:String(id),p_area_code:'training',p_operation:'delete',p_expected_version:entry.version||0,p_data:null,p_client_change_id:changeId});
+ if(error)throw error;
+ if(data?.status!=='applied')throw new Error('Training konnte nicht aus der Cloud entfernt werden: '+String(id));
+ entry.version=Number(data.version||entry.version||0);entry.deleted=true;
+}
+async function vkSyncSessionsIndividually(remoteRows,meta){
+ const c=VK_SYNC_RECORDS.find(x=>x.type==='sessions');
+ if(!c||!vkCan('training','access'))return false;
+ const r=meta.records.sessions||(meta.records.sessions={version:0,baseline:null,pendingConflictId:null});
+ r.items=r.items||{};
+ const remote=(remoteRows||[]).filter(x=>x.record_type==='sessions');
+ const legacy=remote.find(x=>x.record_id==='main'&&!x.deleted_at);
+ const individual=remote.filter(x=>x.record_id!=='main'&&!x.deleted_at);
+ const tombstones=remote.filter(x=>x.record_id!=='main'&&x.deleted_at);
+ let local=Array.isArray(state.sessions)?vkClone(state.sessions):[];
+ let changed=false;
+ // Einmalige Übernahme des bisherigen Sammeldatensatzes. IDs bleiben erhalten.
+ if(legacy&&Array.isArray(legacy.data?.value)){
+  const merged=vkMergeSyncValue([],local,legacy.data.value);
+  if(vkStable(merged)!==vkStable(local)){local=merged;changed=true;}
+ }
+ const localById=new Map(local.filter(x=>x&&x.id!=null).map(x=>[String(x.id),x]));
+ for(const row of tombstones){const id=String(row.record_id);const entry=r.items[id]||(r.items[id]={version:0,baseline:null,deleted:true});entry.version=Number(row.version||entry.version||0);entry.deleted=true;const at=local.findIndex(x=>String(x?.id)===id);if(at>=0){local.splice(at,1);localById.delete(id);changed=true;}}
+ // Erst Cloud-Trainings übernehmen, die lokal fehlen oder lokal unverändert sind.
+ for(const row of individual){
+  const id=String(row.record_id),entry=r.items[id]||(r.items[id]={version:0,baseline:null,deleted:false});
+  const remoteValue=row.data?.value;
+  if(!remoteValue||typeof remoteValue!=='object')continue;
+  const localValue=localById.get(id);
+  if(!localValue||!entry.baseline||vkStable(await vkToCloudMedia(localValue,'training'))===vkStable(entry.baseline)){
+   const hydrated=await vkToLocalMedia(remoteValue);
+   if(localValue){const at=local.findIndex(x=>String(x.id)===id);if(at>=0)local[at]=hydrated;}
+   else local.push(hydrated);
+   localById.set(id,hydrated);changed=true;
+  }
+  entry.version=Number(row.version||0);entry.baseline=vkClone(remoteValue);entry.deleted=false;
+ }
+ // Lokale neue/geänderte Trainings einzeln hochladen.
+ for(const session of local){
+  if(!session||session.id==null)continue;
+  const id=String(session.id),entry=r.items[id]||(r.items[id]={version:0,baseline:null,deleted:false});
+  if(entry.deleted){entry.baseline=null;entry.deleted=false;}
+  const cloudValue=await vkToCloudMedia(session,'training');
+  if(vkStable(cloudValue)!==vkStable(entry.baseline)){
+   vkSyncStatus('Synchronisiere Training '+(session.name||id)+' …');
+   // Bereits vorhandene Cloud-Version wird durch den zuletzt angenommenen
+   // Schreibvorgang ersetzt (serverseitige Last-Write-Wins-Funktion).
+   await vkPushOneSession(session,entry);
+  }
+ }
+ // Löschungen lokal nachziehen. Es werden nur IDs gelöscht, die dieses Gerät
+ // zuvor bereits als synchronisiert kannte.
+ const localIds=new Set(local.filter(x=>x&&x.id!=null).map(x=>String(x.id)));
+ for(const [id,entry] of Object.entries(r.items)){
+  if(!localIds.has(id)&&entry&&entry.version&&!entry.deleted){
+   await vkDeleteOneSession(id,entry);
+  }
+ }
+ // Nach erfolgreicher Migration den alten Sammeldatensatz soft löschen.
+ if(legacy){
+  const changeId=crypto.randomUUID?crypto.randomUUID():('vkchange_'+Date.now()+'_'+Math.random().toString(36).slice(2));
+  const {data,error}=await vkSupabase.rpc('vk_sync_apply_change',{p_team_id:vkCurrentMembership.team_id,p_record_type:'sessions',p_record_id:'main',p_area_code:'training',p_operation:'delete',p_expected_version:Number(legacy.version||0),p_data:null,p_client_change_id:changeId});
+  if(error)throw error;
+  if(data?.status!=='applied')throw new Error('Alter Trainings-Sammeldatensatz konnte nicht abgeschlossen werden.');
+ }
+ if(changed){state.sessions=local;await vkPutState(state);renderAll();}
+ return true;
+}
 async function vkPushLocalRecord(c,meta,r,localValue){
  const value=vkClone(localValue);
  const changeId=crypto.randomUUID?crypto.randomUUID():('vkchange_'+Date.now()+'_'+Math.random().toString(36).slice(2));
@@ -1205,11 +1285,12 @@ async function vkRunCloudSyncOnce(manual=false){
   const remoteRows=await vkGetRemoteRecords();await vkApplyInaccessibleTombstones(remoteRows,meta);const visible=vkVisibleSyncRecords();
   if(!meta.initialized){
    const remoteMap=new Map((remoteRows||[]).map(x=>[x.record_type+'|'+x.record_id,x]));vkCloudApplyingRemote=true;let anyApplied=false;
-   for(const c of visible){const r=meta.records[c.type]||(meta.records[c.type]={version:0,baseline:null,pendingConflictId:null});const row=remoteMap.get(c.type+'|main');if(row){vkSyncStatus('Medien werden geladen: '+c.type+' …');await vkApplyRemoteRecord(c,row,meta);anyApplied=true;}else{r.version=0;r.baseline=null;}}
+   for(const c of visible){if(c.type==='sessions')continue;const r=meta.records[c.type]||(meta.records[c.type]={version:0,baseline:null,pendingConflictId:null});const row=remoteMap.get(c.type+'|main');if(row){vkSyncStatus('Medien werden geladen: '+c.type+' …');await vkApplyRemoteRecord(c,row,meta);anyApplied=true;}else{r.version=0;r.baseline=null;}}
    if(anyApplied){await vkPutState(state);renderAll();}vkCloudApplyingRemote=false;meta.initialized=true;await vkPutSyncMeta(meta);
   }else if(changes.length||remoteRows){
    const remoteMap=new Map((remoteRows||[]).map(x=>[x.record_type+'|'+x.record_id,x]));let remoteApplied=false;
    for(const c of visible){
+    if(c.type==='sessions')continue;
     const r=meta.records[c.type]||(meta.records[c.type]={version:0,baseline:null,pendingConflictId:null});const row=remoteMap.get(c.type+'|main');
     if(!row&&!r.pendingConflictId){r.version=0;r.baseline=null;}
     r.pendingConflictId=null;r.pendingValue=null;
@@ -1222,9 +1303,12 @@ async function vkRunCloudSyncOnce(manual=false){
    }
    if(remoteApplied){await vkPutState(state);renderAll();}
   }
+  // Trainings separat synchronisieren; alle anderen Bereiche behalten ihr bisheriges Format.
+  await vkSyncSessionsIndividually(remoteRows,meta);
   // Alle lokalen Datenbereiche werden in ein R2-Referenzformat umgewandelt,
   // bevor sie nach Supabase geschrieben oder mit der Cloud-Baseline verglichen werden.
   for(const c of visible){
+   if(c.type==='sessions')continue;
    const r=meta.records[c.type]||(meta.records[c.type]={version:0,baseline:null,pendingConflictId:null});r.pendingConflictId=null;r.pendingValue=null;
    vkSyncStatus('Synchronisiere '+c.type+' und prüfe Medien …');
    const local=await vkGetCloudSyncValue(c);
