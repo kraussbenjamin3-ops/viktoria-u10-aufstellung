@@ -1431,8 +1431,14 @@ async function vkSyncGenericType(c,remoteRows,meta){
   const localCloud=local===undefined?undefined:await vkToCloudMedia(local,vkR2MediaArea(c));
   const localUnchanged=local===undefined?entry.baseline===null:((!meta.initialized&&entry.baseline===null)||vkStable(localCloud)===vkStable(entry.baseline));
   if(localUnchanged){
-   vkSyncSetStage('Cloud-Daten übernehmen: '+c.type+' · '+id+' (Medien laden)');
-   result.set(id,await vkToLocalMedia(remoteCloud));
+   if(local!==undefined&&vkStable(localCloud)===vkStable(remoteCloud)){
+    // Der lokale Datensatz ist bereits identisch mit der Cloud-Version.
+    // Vorhandene data:-Bilder behalten: R2-Dateien nicht bei jedem Sync erneut laden.
+    result.set(id,local);
+   }else{
+    vkSyncSetStage('Cloud-Daten übernehmen: '+c.type+' · '+id+' (Medien laden)');
+    result.set(id,await vkToLocalMedia(remoteCloud));
+   }
    entry.baseline=remoteCloud;
   }else if(vkStable(localCloud)!==vkStable(remoteCloud)){
    await vkPushOneGeneric(c,id,local,entry);
