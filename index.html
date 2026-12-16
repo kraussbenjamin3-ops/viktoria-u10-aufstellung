@@ -1291,6 +1291,52 @@ async function vkResolveCloudConflict(id,resolution){if(vkCurrentMembership?.rol
 // Einzelobjekt-Synchronisierung für alle Datenbereiche.
 // Listen werden anhand ihrer stabilen id synchronisiert; Wörterbücher anhand
 // ihrer Schlüssel. Kleine globale Einstellungen bleiben je Bereich ein Objekt.
+async function vkCreatePreRepairBackup(reason){
+ const stamp=Date.now();
+ const snapshot=JSON.parse(JSON.stringify(state));
+ const db=await vkOpenDB();
+ try{
+  await new Promise((resolve,reject)=>{
+   const tx=db.transaction(VK_BACKUP_STORE,'readwrite');
+   tx.objectStore(VK_BACKUP_STORE).put({timestamp:stamp,state:snapshot,reason:reason||'Sicherung vor Datenreparatur'});
+   tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
+  });
+ }finally{db.close();}
+ return stamp;
+}
+async function vkRepairExerciseIdsBeforeSync(){
+ if(!Array.isArray(state.exercises))return {changed:false,removed:0,assigned:0};
+ const invalid=state.exercises.some(x=>!x||typeof x!=='object'||Array.isArray(x)||x.id===undefined||x.id===null||String(x.id).trim()==='');
+ if(!invalid)return {changed:false,removed:0,assigned:0};
+ // Vor jeder automatischen Korrektur den vollständigen lokalen Zustand sichern.
+ const backupAt=await vkCreatePreRepairBackup('Automatische Sicherung vor Reparatur ungültiger Übungs-IDs');
+ const seen=new Set();let removed=0,assigned=0;
+ const repaired=[];
+ for(let i=0;i<state.exercises.length;i++){
+  const item=state.exercises[i];
+  // Ein null-/undefinierter Platzhalter enthält keine Übungsdaten und kann
+  // nicht als Übung synchronisiert werden. Die Originalfassung liegt im Backup.
+  if(item===null||item===undefined){removed++;continue;}
+  if(typeof item!=='object'||Array.isArray(item)){
+   // Unbekannte Werte nicht verwerfen: als nachvollziehbaren Eintrag erhalten.
+   const wrapped={id:uid(),name:'Wiederhergestellter Übungseintrag '+(i+1),category:'Sonstiges',description:String(item),images:[],_vkRepairNote:'Ursprünglicher Wert war kein gültiges Übungsobjekt.'};
+   repaired.push(wrapped);assigned++;continue;
+  }
+  const copy={...item};
+  if(copy.id===undefined||copy.id===null||String(copy.id).trim()===''){
+   copy.id=uid();copy._vkRepairNote=(copy._vkRepairNote?copy._vkRepairNote+' ':'')+'Stabile ID bei Synchronisierung ergänzt.';assigned++;
+  }
+  let id=String(copy.id);
+  if(seen.has(id)){
+   copy.id=uid();copy._vkRepairNote=(copy._vkRepairNote?copy._vkRepairNote+' ':'')+'Doppelte ID erkannt; für diesen Eintrag wurde eine neue ID vergeben.';id=String(copy.id);assigned++;
+  }
+  seen.add(id);repaired.push(copy);
+ }
+ state.exercises=repaired;
+ await vkPutState(state);
+ console.warn('Übungsdaten vor Synchronisierung repariert:',{removed,assigned,backupAt});
+ return {changed:true,removed,assigned,backupAt};
+}
 function vkSyncEntries(c, value){
  if(c.special==='settings'||c.special==='lineups') return [{id:'main',value:vkClone(value)}];
  if(Array.isArray(value)){
@@ -1458,7 +1504,15 @@ async function vkSyncGenericType(c,remoteRows,meta){
  r.items=r.items||{};
  const rows=(remoteRows||[]).filter(x=>x.record_type===c.type);
  const remoteById=new Map(rows.map(x=>[String(x.record_id),x]));
- const localValue=vkGetSyncValue(c);
+ let localValue=vkGetSyncValue(c);
+ if(c.type==='exercises'){
+  const repair=await vkRepairExerciseIdsBeforeSync();
+  if(repair.changed){
+   localValue=vkGetSyncValue(c);
+   const note='Übungsdaten geprüft: '+repair.assigned+' ID(s) ergänzt'+(repair.removed?' · '+repair.removed+' leere Platzhalter entfernt':'')+'. Sicherheitskopie wurde erstellt.';
+   vkSyncStatus(note);
+  }
+ }
  const localEntries=vkSyncEntries(c,localValue);
  const localById=new Map(localEntries.map(x=>[x.id,x.value]));
  const result=new Map(localById);
