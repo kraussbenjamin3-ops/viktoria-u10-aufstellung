@@ -236,13 +236,16 @@ const VK_DB='viktoria_u10_isolated_test_db',VK_STORE='appState',VK_BACKUP_STORE=
 function vkOpenDB(){return new Promise((resolve,reject)=>{let settled=false;const req=indexedDB.open(VK_DB,VK_DB_VERSION),timer=setTimeout(()=>{if(!settled){settled=true;reject(new Error('Datenbank reagiert nicht (Zeitüberschreitung). Bitte App neu starten.'))}},10000);req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains(VK_STORE))db.createObjectStore(VK_STORE);if(!db.objectStoreNames.contains(VK_BACKUP_STORE))db.createObjectStore(VK_BACKUP_STORE,{keyPath:'timestamp'});if(!db.objectStoreNames.contains(VK_SYNC_META_STORE))db.createObjectStore(VK_SYNC_META_STORE)};req.onsuccess=()=>{if(settled){req.result.close();return}settled=true;clearTimeout(timer);req.result.onversionchange=()=>req.result.close();resolve(req.result)};req.onerror=()=>{if(!settled){settled=true;clearTimeout(timer);reject(req.error||new Error('Datenbank konnte nicht geöffnet werden'))}};req.onblocked=()=>{if(!settled){settled=true;clearTimeout(timer);reject(new Error('Datenbank wird von einem anderen App-Fenster blockiert. Bitte andere App-Tabs schließen und neu starten.'))}}})}
 async function vkGetState(){const db=await vkOpenDB();return new Promise((resolve,reject)=>{const tx=db.transaction(VK_STORE,'readonly'),req=tx.objectStore(VK_STORE).get(KEY);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);tx.oncomplete=()=>db.close()})}
 async function vkPutState(value){const db=await vkOpenDB();return new Promise((resolve,reject)=>{const tx=db.transaction(VK_STORE,'readwrite');tx.objectStore(VK_STORE).put(value,KEY);tx.oncomplete=()=>{db.close();resolve()};tx.onerror=()=>{db.close();reject(tx.error)};tx.onabort=()=>{db.close();reject(tx.error)}})}
+function vkCaptureLocalExtras(){const read=k=>{try{return JSON.parse(localStorage.getItem(k)||'null')}catch(_){return null}};return {lineups:{teamA:read('viktoria_u10_test_lineup_A'),teamB:read('viktoria_u10_test_lineup_B'),defaultLineup:read('viktoria_u10_test_lineup'),tacticsLibrary:read('vk_u10_test_tactics_library_v1'),activeTacticId:localStorage.getItem('vk_u10_test_active_tactic_id')||''},r2MediaMap:read('vk_r2_media_hash_map_v2')||{}};}
+function vkBuildBackupState(){const copy=vkClone(state);copy.__vkLocalExtras=vkCaptureLocalExtras();return copy;}
+function vkRestoreLocalExtras(extras){if(!extras||typeof extras!=='object')return;const write=(k,v)=>{if(v===null||v===undefined)localStorage.removeItem(k);else localStorage.setItem(k,JSON.stringify(v));};if(extras.lineups){write('viktoria_u10_test_lineup_A',extras.lineups.teamA);write('viktoria_u10_test_lineup_B',extras.lineups.teamB);write('viktoria_u10_test_lineup',extras.lineups.defaultLineup);write('vk_u10_test_tactics_library_v1',extras.lineups.tacticsLibrary);if(extras.lineups.activeTacticId)localStorage.setItem('vk_u10_test_active_tactic_id',extras.lineups.activeTacticId);else localStorage.removeItem('vk_u10_test_active_tactic_id');}if(extras.r2MediaMap)write('vk_r2_media_hash_map_v2',extras.r2MediaMap);}
 let vkBackupCheckRunning=false, vkLastBackupCheck=0;
 async function vkTrimBackups(db){return new Promise((resolve,reject)=>{const tx=db.transaction(VK_BACKUP_STORE,'readwrite'),store=tx.objectStore(VK_BACKUP_STORE);let kept=0;store.openCursor(null,'prev').onsuccess=function(e){const c=e.target.result;if(!c)return;kept++;if(kept>3)c.delete();c.continue();};tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)});}
 // Backup-Prüfung höchstens alle 6 Stunden, nicht bei jedem schnellen Speichervorgang.
-async function vkAutoBackup(){if(vkBackupCheckRunning||Date.now()-vkLastBackupCheck<6*60*60*1000)return;vkBackupCheckRunning=true;vkLastBackupCheck=Date.now();let db;try{db=await vkOpenDB();let newest=0;await new Promise((resolve,reject)=>{const tx=db.transaction(VK_BACKUP_STORE,'readonly'),r=tx.objectStore(VK_BACKUP_STORE).openCursor(null,'prev');r.onsuccess=()=>{newest=r.result?.value?.timestamp||0;resolve()};r.onerror=()=>reject(r.error);tx.onabort=()=>reject(tx.error)});if(newest&&Date.now()-newest<24*60*60*1000){await vkTrimBackups(db);return;}const stamp=Date.now();await new Promise((resolve,reject)=>{const tx=db.transaction(VK_BACKUP_STORE,'readwrite'),store=tx.objectStore(VK_BACKUP_STORE);store.put({timestamp:stamp,state:state});let kept=0;store.openCursor(null,'prev').onsuccess=function(e){const c=e.target.result;if(!c)return;kept++;if(kept>3)c.delete();c.continue();};tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)});}catch(err){console.warn('Automatisches Backup nicht erstellt',err);vkLastBackupCheck=0;}finally{db?.close();vkBackupCheckRunning=false}}
+async function vkAutoBackup(){if(vkBackupCheckRunning||Date.now()-vkLastBackupCheck<6*60*60*1000)return;vkBackupCheckRunning=true;vkLastBackupCheck=Date.now();let db;try{db=await vkOpenDB();let newest=0;await new Promise((resolve,reject)=>{const tx=db.transaction(VK_BACKUP_STORE,'readonly'),r=tx.objectStore(VK_BACKUP_STORE).openCursor(null,'prev');r.onsuccess=()=>{newest=r.result?.value?.timestamp||0;resolve()};r.onerror=()=>reject(r.error);tx.onabort=()=>reject(tx.error)});if(newest&&Date.now()-newest<24*60*60*1000){await vkTrimBackups(db);return;}const stamp=Date.now();await new Promise((resolve,reject)=>{const tx=db.transaction(VK_BACKUP_STORE,'readwrite'),store=tx.objectStore(VK_BACKUP_STORE);store.put({timestamp:stamp,state:vkBuildBackupState()});let kept=0;store.openCursor(null,'prev').onsuccess=function(e){const c=e.target.result;if(!c)return;kept++;if(kept>3)c.delete();c.continue();};tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)});}catch(err){console.warn('Automatisches Backup nicht erstellt',err);vkLastBackupCheck=0;}finally{db?.close();vkBackupCheckRunning=false}}
 async function vkListBackups(){const db=await vkOpenDB();return new Promise((resolve,reject)=>{let done=false;const finish=(fn,v)=>{if(done)return;done=true;clearTimeout(timer);db.close();fn(v)};const timer=setTimeout(()=>finish(reject,new Error('Backup-Abfrage dauert zu lange.')),8000);try{const tx=db.transaction(VK_BACKUP_STORE,'readonly'),r=tx.objectStore(VK_BACKUP_STORE).getAllKeys();r.onsuccess=()=>finish(resolve,(r.result||[]).map(timestamp=>({timestamp:Number(timestamp)})).sort((a,b)=>b.timestamp-a.timestamp));r.onerror=()=>finish(reject,r.error||new Error('Backup-Schlüssel konnten nicht gelesen werden'));tx.onabort=()=>finish(reject,tx.error||new Error('Backup-Abfrage abgebrochen'));tx.onerror=()=>finish(reject,tx.error||new Error('Backup-Abfrage fehlgeschlagen'))}catch(e){finish(reject,e)}})}
 async function vkGetBackup(ts){const db=await vkOpenDB();return new Promise((resolve,reject)=>{const tx=db.transaction(VK_BACKUP_STORE,'readonly'),r=tx.objectStore(VK_BACKUP_STORE).get(Number(ts));r.onsuccess=()=>{db.close();resolve(r.result)};r.onerror=()=>{db.close();reject(r.error)};tx.onabort=()=>{db.close();reject(tx.error)}})}
-async function vkRestoreBackup(ts){const b=await vkGetBackup(ts);if(!b)return alert('Backup nicht gefunden');const incoming=b.state;if(!incoming||!Array.isArray(incoming.players)||!Array.isArray(incoming.exercises)||!Array.isArray(incoming.sessions)||!Array.isArray(incoming.matches)||!incoming.development||typeof incoming.development!=='object')return alert('Backup-Prüfung fehlgeschlagen: wichtige Datenbereiche fehlen. Es wurde nichts verändert.');const counts={players:incoming.players.length,exercises:incoming.exercises.length,sessions:incoming.sessions.length,matches:incoming.matches.length,development:Object.keys(incoming.development).length};appConfirm('Backup vom '+new Date(b.timestamp).toLocaleString('de-DE')+' wiederherstellen?\n\nGeprüfte Daten: '+counts.players+' Spieler, '+counts.exercises+' Übungen, '+counts.sessions+' Trainings, '+counts.matches+' Spiele, '+counts.development+' Entwicklungsprofile.\n\nDer aktuelle Stand wird vorher als Rückfallkopie gespeichert.',async()=>{const previous=JSON.parse(JSON.stringify(state));try{await vkPutState(previous);const replacement=JSON.parse(JSON.stringify(incoming));state=replacement;await vkPutState(state);const saved=await vkGetState();if(!saved||saved.exercises?.length!==counts.exercises||saved.matches?.length!==counts.matches||saved.sessions?.length!==counts.sessions||saved.players?.length!==counts.players){state=previous;await vkPutState(previous);throw new Error('Speicherprüfung stimmt nicht mit Backup überein')}renderAll();alert('Backup vollständig wiederhergestellt und geprüft.\n\n'+counts.players+' Spieler\n'+counts.exercises+' Übungen\n'+counts.sessions+' Trainings\n'+counts.matches+' Spiele\n'+counts.development+' Entwicklungsprofile')}catch(e){state=previous;try{await vkPutState(previous)}catch{};console.error(e);alert('Wiederherstellung abgebrochen. Der vorherige Speicherstand wurde zurückgesetzt.')}})}
+async function vkRestoreBackup(ts){const b=await vkGetBackup(ts);if(!b)return alert('Backup nicht gefunden');const incoming=b.state;if(!incoming||!Array.isArray(incoming.players)||!Array.isArray(incoming.exercises)||!Array.isArray(incoming.sessions)||!Array.isArray(incoming.matches)||!incoming.development||typeof incoming.development!=='object')return alert('Backup-Prüfung fehlgeschlagen: wichtige Datenbereiche fehlen. Es wurde nichts verändert.');const counts={players:incoming.players.length,exercises:incoming.exercises.length,sessions:incoming.sessions.length,matches:incoming.matches.length,development:Object.keys(incoming.development).length};appConfirm('Backup vom '+new Date(b.timestamp).toLocaleString('de-DE')+' wiederherstellen?\n\nGeprüfte Daten: '+counts.players+' Spieler, '+counts.exercises+' Übungen, '+counts.sessions+' Trainings, '+counts.matches+' Spiele, '+counts.development+' Entwicklungsprofile.\n\nDer aktuelle Stand wird vorher als Rückfallkopie gespeichert.',async()=>{const previous=JSON.parse(JSON.stringify(state)),previousExtras=vkCaptureLocalExtras();try{await vkPutState(previous);const replacement=JSON.parse(JSON.stringify(incoming));const extras=replacement.__vkLocalExtras;delete replacement.__vkLocalExtras;state=replacement;await vkPutState(state);if(extras)vkRestoreLocalExtras(extras);const saved=await vkGetState();if(!saved||saved.exercises?.length!==counts.exercises||saved.matches?.length!==counts.matches||saved.sessions?.length!==counts.sessions||saved.players?.length!==counts.players){state=previous;await vkPutState(previous);throw new Error('Speicherprüfung stimmt nicht mit Backup überein')}renderAll();alert('Backup vollständig wiederhergestellt und geprüft.\n\n'+counts.players+' Spieler\n'+counts.exercises+' Übungen\n'+counts.sessions+' Trainings\n'+counts.matches+' Spiele\n'+counts.development+' Entwicklungsprofile')}catch(e){state=previous;try{await vkPutState(previous)}catch{};try{vkRestoreLocalExtras(previousExtras)}catch{};console.error(e);alert('Wiederherstellung abgebrochen. Der vorherige Speicherstand wurde zurückgesetzt.')}})}
 async function vkDownloadBackup(ts){const b=await vkGetBackup(ts);if(!b)return;let a=document.createElement('a'),blob=new Blob([JSON.stringify(b.state,null,2)],{type:'application/json'});a.href=URL.createObjectURL(blob);a.download='viktoria-u10-auto-backup-'+new Date(b.timestamp).toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 let vkPersistTimer=null,vkPersistPromise=null,vkPersistResolve=null,vkPersistReject=null,vkPersistRunning=false,vkPersistVersion=0;
 function persistState(){vkPersistVersion++;if(!vkPersistPromise)vkPersistPromise=new Promise((resolve,reject)=>{vkPersistResolve=resolve;vkPersistReject=reject});clearTimeout(vkPersistTimer);vkPersistTimer=setTimeout(vkFlushState,400);return vkPersistPromise}
@@ -1096,6 +1099,39 @@ async function vkGetRemoteRecords(){
 // Auch Trainer ohne Bereichszugriff müssen administrative Löschungen lokal übernehmen.
 // Dafür werden ausschließlich Löschmarker (deleted_at) ausgewertet; Inhalte
 // nicht freigegebener Bereiche werden weder geladen noch angezeigt.
+async function vkGetRemoteRecordsForType(c,meta,changes,forceFull=false){
+ const type=c.type,visible=vkCan(c.area,'access');
+ const fields=visible?'record_type,record_id,area_code,data,version,deleted_at,updated_at':'record_type,record_id,version,deleted_at';
+ const rows=[];
+ if(forceFull||!meta.initialized||!Number(meta.lastChangeId||0)){
+  let from=0;const pageSize=20;
+  while(true){
+   vkSyncSetStage('Einzelabgleich '+type+' · '+(from+1)+'–'+(from+pageSize));
+   const {data,error}=await vkSupabase.from('app_records').select(fields).eq('team_id',vkCurrentMembership.team_id).eq('record_type',type).order('record_id',{ascending:true}).range(from,from+pageSize-1);
+   if(error)throw new Error('Cloud-Abruf '+type+': '+vkSyncErrorText(error));
+   const batch=data||[];rows.push(...batch);if(batch.length<pageSize)break;from+=pageSize;
+  }
+  return visible?rows:rows.filter(x=>x.deleted_at);
+ }
+ const ids=[...new Set((changes||[]).filter(x=>x.record_table==='app_records'&&x.record_id).map(x=>String(x.record_id)))];
+ for(let i=0;i<ids.length;i+=20){
+  const chunk=ids.slice(i,i+20);
+  vkSyncSetStage('Änderungen abrufen '+type+' · '+(i+1)+'–'+Math.min(i+20,ids.length));
+  let q=vkSupabase.from('app_records').select(fields).eq('team_id',vkCurrentMembership.team_id).eq('record_type',type).in('record_id',chunk);
+  if(!visible)q=q.not('deleted_at','is',null);
+  const {data,error}=await q;if(error)throw new Error('Geänderte Datensätze '+type+': '+vkSyncErrorText(error));rows.push(...(data||[]));
+ }
+ // Tombstones werden pro Typ kontrolliert. Fehler bleiben auf diesen Bereich begrenzt.
+ let from=0;const pageSize=20;
+ while(true){
+  vkSyncSetStage('Löschmarkierungen '+type+' · ab '+(from+1));
+  const {data,error}=await vkSupabase.from('app_records').select('record_type,record_id,version,deleted_at').eq('team_id',vkCurrentMembership.team_id).eq('record_type',type).not('deleted_at','is',null).order('record_id',{ascending:true}).range(from,from+pageSize-1);
+  if(error)throw new Error('Löschmarkierungen '+type+': '+vkSyncErrorText(error));
+  const batch=data||[];rows.push(...batch);if(batch.length<pageSize)break;from+=pageSize;
+ }
+ const unique=new Map();for(const row of rows)unique.set(String(row.record_type)+'|'+String(row.record_id),row);
+ return [...unique.values()];
+}
 async function vkApplyInaccessibleTombstones(remoteRows,meta){
  const visibleTypes=new Set(vkVisibleSyncRecords().map(c=>c.type));
  const remoteMap=new Map((remoteRows||[]).map(row=>[row.record_type+'|'+row.record_id,row]));
@@ -1289,15 +1325,21 @@ async function vkResolveCloudConflict(id,resolution){if(vkCurrentMembership?.rol
 function vkSyncEntries(c, value){
  if(c.special==='settings'||c.special==='lineups') return [{id:'main',value:vkClone(value)}];
  if(Array.isArray(value)){
-  const seen=new Set(), out=[];
+  const seen=new Set(), out=[];let repaired=0,quarantined=0;
   for(let i=0;i<value.length;i++){
    const item=value[i];
-   if(!item||typeof item!=='object'||item.id===undefined||item.id===null||String(item.id)==='')
-    throw new Error('Synchronisierung abgebrochen: '+c.type+' enthält einen Eintrag ohne stabile ID (Position '+(i+1)+'). Es wurde nichts stillschweigend ausgelassen.');
+   // Leere/primitive Alt-Platzhalter bleiben lokal erhalten, werden aber nicht
+   // als Cloud-Datensatz ausgegeben. vkSyncAssemble hängt sie wieder an.
+   if(!item||typeof item!=='object'||Array.isArray(item)){quarantined++;continue;}
+   if(item.id===undefined||item.id===null||String(item.id)===''){
+    const newId='legacy_'+c.type+'_'+(crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+'_'+Math.random().toString(36).slice(2));
+    item.id=newId;repaired++;
+   }
    const id=String(item.id);
-   if(seen.has(id))throw new Error('Synchronisierung abgebrochen: '+c.type+' enthält die ID '+id+' mehrfach.');
+   if(seen.has(id))throw new Error('Synchronisierung '+c.type+': doppelte stabile ID '+id+' (Position '+(i+1)+'). Datensatz bleibt unverändert und muss gezielt geprüft werden.');
    seen.add(id);out.push({id,value:vkClone(item)});
   }
+  if(repaired||quarantined){window.vkSyncDataWarnings=window.vkSyncDataWarnings||[];window.vkSyncDataWarnings.push({type:c.type,repairedMissingIds:repaired,keptLocalInvalidItems:quarantined,at:new Date().toISOString()});}
   return out;
  }
  if(value&&typeof value==='object'){
@@ -1308,13 +1350,17 @@ function vkSyncEntries(c, value){
 function vkSyncAssemble(c, entries){
  if(c.special==='settings'||c.special==='lineups') return entries.get('main')??vkClone(c.fallback());
  const current=vkGetSyncValue(c);
- if(Array.isArray(current)) return Array.from(entries.values());
+ if(Array.isArray(current)){
+  const validIds=new Set(entries.keys());
+  const preservedInvalid=current.filter(item=>!item||typeof item!=='object'||Array.isArray(item)||item.id===undefined||item.id===null||String(item.id)==='');
+  return [...Array.from(entries.values()),...preservedInvalid];
+ }
  const out={}; for(const [k,v] of entries) out[k]=v; return out;
 }
 let vkSyncDiagnosticStage='Bereit';
 let vkSyncDiagnosticStartedAt=0;
 function vkSyncSetStage(label){vkSyncDiagnosticStage=label;vkSyncStatus(label+' …');}
-function vkSyncErrorText(e){return [e?.message,e?.code?'Code: '+e.code:'',e?.details?'Details: '+e.details:'',e?.hint?'Hinweis: '+e.hint:''].filter(Boolean).join(' | ')||String(e);}
+function vkSyncErrorText(e){return [e?.message,e?.code?'Code: '+e.code:'',e?.details?'Details: '+e.details:'',e?.hint?'Hinweis: '+e.hint:'',e?.stack?'Stack: '+String(e.stack).split('\n').slice(0,5).join(' ← '):''].filter(Boolean).join(' | ')||String(e);}
 async function vkReadAllRecordRows(types, fields='record_type,record_id,area_code,data,version,deleted_at,updated_at'){
  const all=[]; const pageSize=20;
  for(const type of types){
@@ -1546,66 +1592,53 @@ async function vkRunCloudSyncOnce(manual=false){
  if(!vkSupabase||!vkCurrentUser||!vkCurrentMembership)return;
  if(!navigator.onLine){vkSyncStatus('Offline – Änderungen bleiben lokal gespeichert.');return;}
  vkCloudSyncRunning=true;vkSyncDiagnosticStartedAt=Date.now();vkSyncSetStage('Synchronisierung startet');
+ const areaErrors=[],visible=vkVisibleSyncRecords();let pendingChanges=[],cursorReliable=true,meta;
  try{
-  vkSyncSetStage('Lokalen Speicher vorbereiten');
-  await vkStorageReady;
-  let meta=await vkGetSyncMeta();meta.records=meta.records||{};
-  vkSyncSetStage('Gerät bei Supabase registrieren');
-  await vkRegisterSyncDevice(meta);
-  await vkPutSyncMeta(meta);
+  vkSyncSetStage('Lokalen Speicher vorbereiten');await vkStorageReady;
+  meta=await vkGetSyncMeta();meta.records=meta.records||{};
+  vkSyncSetStage('Gerät bei Supabase registrieren');await vkRegisterSyncDevice(meta);await vkPutSyncMeta(meta);
   vkSyncSetStage('Änderungsstand lesen');
-  const pendingChanges=await vkReadChangeCursor(meta);
-  vkSyncSetStage('Cloud-Datensätze abrufen');
-  const remoteRows=await vkGetRemoteRecords(meta,pendingChanges);
-  vkSyncSetStage('Berechtigungen und Löschmarkierungen abgleichen');
-  await vkApplyInaccessibleTombstones(remoteRows,meta);
-  const visible=vkVisibleSyncRecords();
-  const areaErrors=[];
+  try{pendingChanges=await vkReadChangeCursor(meta);}catch(cursorError){
+   cursorReliable=false;pendingChanges=[];
+   console.error('Änderungsprotokoll nicht verfügbar – sicherer Einzel-Vollabgleich pro Bereich:',cursorError);
+   areaErrors.push({type:'sync_changes',message:vkSyncErrorText(cursorError)});
+  }
   vkCloudApplyingRemote=true;
   try{
    for(const c of visible){
-    vkSyncStatus('Synchronisiere '+c.type+' …');
     try{
+     vkSyncStatus('Synchronisiere '+c.type+' …');
+     const remoteRows=await vkGetRemoteRecordsForType(c,meta,pendingChanges,!cursorReliable);
      await vkSyncGenericType(c,remoteRows,meta);
     }catch(areaError){
-     // Ein Bereich darf die übrigen Bereiche nicht blockieren.
-     // Bereits gesicherte Teilergebnisse bleiben lokal erhalten.
-     const message=vkSyncErrorText(areaError);
-     areaErrors.push({type:c.type,message});
-     console.error('Cloud-Synchronisierung: Bereich übersprungen; wird erneut versucht:',c.type,areaError);
-     try{await vkPutSyncMeta(meta);}catch(metaError){console.error('Sync-Metadaten konnten nach Bereichsfehler nicht gesichert werden:',metaError);}
+     const message=vkSyncErrorText(areaError);areaErrors.push({type:c.type,message});
+     console.error('Cloud-Synchronisierung: Bereich fehlgeschlagen; andere Bereiche laufen weiter:',c.type,areaError);
+     try{await vkPutSyncMeta(meta);}catch(metaError){console.error('Sync-Metadaten konnten nicht gesichert werden:',metaError);}
     }
    }
+   // Nicht freigegebene Bereiche werden nicht inhaltlich geladen oder verändert.
   }finally{vkCloudApplyingRemote=false;}
   await vkPutState(state);
   const renderErrors=renderAll();
-  // Ein Darstellungsfehler in einer einzelnen Ansicht ist kein Cloud-Sync-Fehler.
-  // Die Datenbereiche wurden bereits separat verarbeitet; deshalb darf er den
-  // bestätigten Cloud-Änderungsstand nicht zurückhalten. Die betroffene Ansicht
-  // wird bei der nächsten normalen Darstellung erneut aufgebaut.
-  // Den globalen Änderungs-Cursor nur erhöhen, wenn ALLE sichtbaren Bereiche
-  // erfolgreich waren. Bei Teilfehlern werden die ausstehenden Änderungen beim
-  // nächsten Lauf erneut gelesen; erfolgreiche Bereiche sind durch ihre
-  // gespeicherten Baselines idempotent und werden nicht erneut hochgeladen.
-  if(areaErrors.length===0){
+  const dataErrors=areaErrors.filter(x=>x.type!=='sync_changes');
+  if(dataErrors.length===0&&cursorReliable){
    if(pendingChanges.length)meta.lastChangeId=Math.max(meta.lastChangeId||0,...pendingChanges.map(x=>Number(x.id)||0));
-   meta.initialized=true;
-   await vkPutSyncMeta(meta);
-   await vkSupabase.from('sync_devices').update({
-    last_pulled_change_id:meta.lastChangeId||0,last_seen_at:new Date().toISOString()
-   }).eq('team_id',vkCurrentMembership.team_id).eq('user_id',vkCurrentUser.id).eq('device_key',vkDeviceKey());
-   vkSyncStatus((renderErrors.length?'Synchronisiert · Ansicht mit Darstellungsfehler: '+renderErrors.map(x=>x.name+' ('+x.message+')').join(' | '):'Synchronisiert')+' · '+new Date().toLocaleTimeString('de-DE'),renderErrors.length>0);
-  }else{
+   meta.initialized=true;await vkPutSyncMeta(meta);
+   const deviceUpdate=await vkSupabase.from('sync_devices').update({last_pulled_change_id:meta.lastChangeId||0,last_seen_at:new Date().toISOString()}).eq('team_id',vkCurrentMembership.team_id).eq('user_id',vkCurrentUser.id).eq('device_key',vkDeviceKey());
+   if(deviceUpdate.error)console.warn('Geräte-Synchronisierungsstand konnte nicht aktualisiert werden:',deviceUpdate.error);
+  }
+  if(dataErrors.length||!cursorReliable){
    const summary=areaErrors.map(x=>x.type+': '+x.message).join(' | ');
-   vkSyncStatus('Teilweise synchronisiert · '+(visible.length-areaErrors.length)+'/'+visible.length+' Bereiche erfolgreich · Fehler: '+summary,true);
-   if(manual)alert('Teilweise synchronisiert. Die übrigen Bereiche wurden weiter synchronisiert. Fehlerhafte Bereiche werden erneut versucht:\n'+summary);
+   vkSyncStatus('Teilweise synchronisiert · '+(visible.length-dataErrors.length)+'/'+visible.length+' Bereiche erfolgreich · '+summary,true);
+   if(manual)alert('Teilweise synchronisiert. Erfolgreiche Bereiche wurden verarbeitet; fehlerhafte Bereiche bleiben offen und werden erneut versucht.\n'+summary);
+  }else{
+   vkSyncStatus((renderErrors.length?'Daten synchronisiert · Darstellungsfehler: '+renderErrors.map(x=>x.name+' ('+x.message+')').join(' | '):'Synchronisiert')+' · '+new Date().toLocaleTimeString('de-DE'),renderErrors.length>0);
   }
  }catch(e){
   vkCloudApplyingRemote=false;console.error('Cloud-Synchronisierung fehlgeschlagen. Letzter Schritt:',vkSyncDiagnosticStage,e);
   const elapsed=vkSyncDiagnosticStartedAt?Math.round((Date.now()-vkSyncDiagnosticStartedAt)/1000)+' s':'';
   const diagnostic='Fehler bei: '+vkSyncDiagnosticStage+(elapsed?' · Laufzeit: '+elapsed:'')+' · '+vkSyncErrorText(e);
-  vkSyncStatus('Synchronisierung fehlgeschlagen: '+diagnostic,true);
-  if(manual)alert('Cloud-Synchronisierung fehlgeschlagen:\n'+diagnostic);
+  vkSyncStatus('Synchronisierung fehlgeschlagen: '+diagnostic,true);if(manual)alert('Cloud-Synchronisierung fehlgeschlagen:\n'+diagnostic);
  }finally{vkCloudSyncRunning=false;}
 }
 // Single-flight-Synchronisierung: Alle Auslöser teilen sich denselben laufenden
