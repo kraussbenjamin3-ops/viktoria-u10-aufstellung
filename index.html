@@ -1303,15 +1303,20 @@ function vkSyncAssemble(c, entries){
  if(Array.isArray(current)) return Array.from(entries.values());
  const out={}; for(const [k,v] of entries) out[k]=v; return out;
 }
+let vkSyncDiagnosticStage='Bereit';
+let vkSyncDiagnosticStartedAt=0;
+function vkSyncSetStage(label){vkSyncDiagnosticStage=label;vkSyncStatus(label+' …');}
+function vkSyncErrorText(e){return [e?.message,e?.code?'Code: '+e.code:'',e?.details?'Details: '+e.details:'',e?.hint?'Hinweis: '+e.hint:''].filter(Boolean).join(' | ')||String(e);}
 async function vkReadAllRecordRows(types, fields='record_type,record_id,area_code,data,version,deleted_at,updated_at'){
  const all=[]; const pageSize=500;
  for(const type of types){
   let from=0;
   while(true){
+   vkSyncSetStage('Cloud-Abruf: '+type+' · Datensätze '+(from+1)+'–'+(from+pageSize));
    const {data,error}=await vkSupabase.from('app_records').select(fields)
     .eq('team_id',vkCurrentMembership.team_id).eq('record_type',type)
     .range(from,from+pageSize-1);
-   if(error)throw error;
+   if(error)throw new Error('Datenbankabruf '+type+' (ab Datensatz '+(from+1)+'): '+vkSyncErrorText(error));
    const batch=data||[]; all.push(...batch);
    if(batch.length<pageSize)break;
    from+=pageSize;
@@ -1345,29 +1350,33 @@ async function vkApplyInaccessibleTombstones(remoteRows,meta){
  return changed;
 }
 async function vkPushOneGeneric(c,id,value,entry){
+ vkSyncSetStage('Cloud-Schreiben: '+c.type+' · '+id+' (Medien vorbereiten)');
  const cloud=await vkToCloudMedia(value,vkR2MediaArea(c));
  const changeId=crypto.randomUUID?crypto.randomUUID():('vkchange_'+Date.now()+'_'+Math.random().toString(36).slice(2));
+ vkSyncSetStage('Datenbank-RPC: '+c.type+' · '+id+' (upsert)');
  const {data,error}=await vkSupabase.rpc('vk_sync_apply_change',{
   p_team_id:vkCurrentMembership.team_id,p_record_type:c.type,p_record_id:String(id),
   p_area_code:c.area,p_operation:'upsert',p_expected_version:Number(entry.version||0),
   p_data:{value:cloud},p_client_change_id:changeId
  });
- if(error)throw error;
+ if(error)throw new Error('Datenbank-RPC upsert '+c.type+'/'+id+': '+vkSyncErrorText(error));
  if(data?.status!=='applied')throw new Error(c.type+'/'+id+' wurde nicht übernommen: '+JSON.stringify(data));
  entry.version=Number(data.version||entry.version||1);entry.baseline=vkClone(cloud);entry.deleted=false;
 }
 async function vkDeleteOneGeneric(c,id,entry){
+ vkSyncSetStage('Datenbank-RPC: '+c.type+' · '+id+' (delete)');
  const changeId=crypto.randomUUID?crypto.randomUUID():('vkchange_'+Date.now()+'_'+Math.random().toString(36).slice(2));
  const {data,error}=await vkSupabase.rpc('vk_sync_apply_change',{
   p_team_id:vkCurrentMembership.team_id,p_record_type:c.type,p_record_id:String(id),
   p_area_code:c.area,p_operation:'delete',p_expected_version:Number(entry.version||0),
   p_data:null,p_client_change_id:changeId
  });
- if(error)throw error;
+ if(error)throw new Error('Datenbank-RPC delete '+c.type+'/'+id+': '+vkSyncErrorText(error));
  if(data?.status!=='applied')throw new Error(c.type+'/'+id+' konnte nicht gelöscht werden.');
  entry.version=Number(data.version||entry.version||0);entry.deleted=true;entry.baseline=null;
 }
 async function vkSyncGenericType(c,remoteRows,meta){
+ vkSyncSetStage('Bereich vorbereiten: '+c.type);
  const r=meta.records[c.type]||(meta.records[c.type]={items:{}});
  r.items=r.items||{};
  const rows=(remoteRows||[]).filter(x=>x.record_type===c.type);
@@ -1421,6 +1430,7 @@ async function vkSyncGenericType(c,remoteRows,meta){
   const localCloud=local===undefined?undefined:await vkToCloudMedia(local,vkR2MediaArea(c));
   const localUnchanged=local===undefined?entry.baseline===null:((!meta.initialized&&entry.baseline===null)||vkStable(localCloud)===vkStable(entry.baseline));
   if(localUnchanged){
+   vkSyncSetStage('Cloud-Daten übernehmen: '+c.type+' · '+id+' (Medien laden)');
    result.set(id,await vkToLocalMedia(remoteCloud));
    entry.baseline=remoteCloud;
   }else if(vkStable(localCloud)!==vkStable(remoteCloud)){
@@ -1459,14 +1469,19 @@ async function vkSyncGenericType(c,remoteRows,meta){
 async function vkRunCloudSyncOnce(manual=false){
  if(!vkSupabase||!vkCurrentUser||!vkCurrentMembership)return;
  if(!navigator.onLine){vkSyncStatus('Offline – Änderungen bleiben lokal gespeichert.');return;}
- vkCloudSyncRunning=true;
+ vkCloudSyncRunning=true;vkSyncDiagnosticStartedAt=Date.now();vkSyncSetStage('Synchronisierung startet');
  try{
+  vkSyncSetStage('Lokalen Speicher vorbereiten');
   await vkStorageReady;
   let meta=await vkGetSyncMeta();meta.records=meta.records||{};
+  vkSyncSetStage('Gerät bei Supabase registrieren');
   await vkRegisterSyncDevice(meta);
   await vkPutSyncMeta(meta);
+  vkSyncSetStage('Änderungsstand lesen');
   await vkReadChangeCursor(meta);
+  vkSyncSetStage('Cloud-Datensätze abrufen');
   const remoteRows=await vkGetRemoteRecords();
+  vkSyncSetStage('Berechtigungen und Löschmarkierungen abgleichen');
   await vkApplyInaccessibleTombstones(remoteRows,meta);
   const visible=vkVisibleSyncRecords();
   vkCloudApplyingRemote=true;
@@ -1476,6 +1491,7 @@ async function vkRunCloudSyncOnce(manual=false){
   }
   vkCloudApplyingRemote=false;
   await vkPutState(state);renderAll();
+  vkSyncSetStage('Abschließenden Änderungsstand lesen');
   const latest=await vkReadChangeCursor(meta);
   if(latest.length)meta.lastChangeId=Math.max(meta.lastChangeId||0,...latest.map(x=>Number(x.id)||0));
   meta.initialized=true;
@@ -1485,9 +1501,11 @@ async function vkRunCloudSyncOnce(manual=false){
   }).eq('team_id',vkCurrentMembership.team_id).eq('user_id',vkCurrentUser.id).eq('device_key',vkDeviceKey());
   vkSyncStatus('Synchronisiert · '+new Date().toLocaleTimeString('de-DE'));
  }catch(e){
-  vkCloudApplyingRemote=false;console.error('Cloud-Synchronisierung fehlgeschlagen',e);
-  vkSyncStatus('Synchronisierung fehlgeschlagen: '+(e.message||e),true);
-  if(manual)alert('Cloud-Synchronisierung fehlgeschlagen:\n'+(e.message||e));
+  vkCloudApplyingRemote=false;console.error('Cloud-Synchronisierung fehlgeschlagen. Letzter Schritt:',vkSyncDiagnosticStage,e);
+  const elapsed=vkSyncDiagnosticStartedAt?Math.round((Date.now()-vkSyncDiagnosticStartedAt)/1000)+' s':'';
+  const diagnostic='Fehler bei: '+vkSyncDiagnosticStage+(elapsed?' · Laufzeit: '+elapsed:'')+' · '+vkSyncErrorText(e);
+  vkSyncStatus('Synchronisierung fehlgeschlagen: '+diagnostic,true);
+  if(manual)alert('Cloud-Synchronisierung fehlgeschlagen:\n'+diagnostic);
  }finally{vkCloudSyncRunning=false;}
 }
 // Single-flight-Synchronisierung: Alle Auslöser teilen sich denselben laufenden
