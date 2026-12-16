@@ -1237,6 +1237,8 @@ function importData(e){
    const incoming=JSON.parse(t);
    if(!incoming||!Array.isArray(incoming.players)||!Array.isArray(incoming.exercises)||!Array.isArray(incoming.sessions)||!Array.isArray(incoming.matches))throw new Error('Pflichtdaten fehlen oder die JSON-Datei hat ein unbekanntes Format.');
    vkImportStatus('Datei geprüft – Bestätigung erforderlich.',incoming.players.length+' Spieler · '+incoming.exercises.length+' Übungen · '+incoming.sessions.length+' Trainings · '+incoming.matches.length+' Spiele');
+   /* Statusfenster vor dem Bestätigungsdialog schließen, damit es dessen Button nicht überlagert. */
+   document.getElementById('vk-import-status')?.remove();
    appConfirm('Importdaten geprüft: '+incoming.players.length+' Spieler, '+incoming.exercises.length+' Übungen, '+incoming.sessions.length+' Trainings, '+incoming.matches.length+' Spiele.\n\nAktuellen Zustand vorher sichern und Import vollständig übernehmen?',async()=>{
     try{
      vkImportStatus('Schritt 1 von 4: Bisherigen Datenstand sichern …','Der vorhandene Datenstand bleibt im Arbeitsspeicher erhalten, bis der Import geprüft wurde.');
