@@ -1365,8 +1365,10 @@ async function vkGetChangedRecordRows(changes){
  return rows;
 }
 async function vkGetRemoteRecords(meta,changes){
- // Vollabgleich nur beim ersten Lauf bzw. wenn noch kein sicherer Cursor existiert.
- if(!meta.initialized||!Number(meta.lastChangeId||0)){
+ // Ein einmaliger Vollabgleich nach Einführung der Reconciliation-Version.
+ // Danach werden nur noch Änderungsprotokoll-Einträge plus Löschmarkierungen gelesen.
+ const needsOneTimeReconcile=Number(meta.reconcileVersion||0)<1;
+ if(needsOneTimeReconcile||!meta.initialized||!Number(meta.lastChangeId||0)){
   vkSyncSetStage('Erstabgleich · Cloud-Datensätze abrufen');
   const visible=vkVisibleSyncRecords().map(c=>c.type);
   const all=VK_SYNC_RECORDS.map(c=>c.type);
@@ -1379,31 +1381,11 @@ async function vkGetRemoteRecords(meta,changes){
  }
  if(!changes.length){vkSyncSetStage('Inkrementeller Abgleich · Löschmarkierungen prüfen');}
  else {vkSyncSetStage('Inkrementeller Abgleich · '+changes.length+' Änderungen prüfen');}
- // Löschungen zusätzlich unabhängig vom Änderungsprotokoll abfragen.
- // So kann ein Gerät eine Soft-Delete-Markierung nicht verpassen, falls
- // ein Logeintrag wegen abweichender record_table-/record_id-Werte nicht
- // auf den app_records-Datensatz aufgelöst werden konnte.
- // Vollständiger Abgleich sichtbarer Cloud-Datensätze ist nötig, damit Geräte
- // fehlende Einträge nachziehen können, selbst wenn deren Änderungs-ID unter
- // dem lokalen Cursor liegt (z.B. nach lokalem Verlust/inkompletten Baselines).
- const visible=vkVisibleSyncRecords().map(c=>c.type);
- const hidden=VK_SYNC_RECORDS.map(c=>c.type).filter(t=>!visible.includes(t));
- const allVisibleRows=visible.length?await vkReadAllRecordRows(visible):[];
- const tombstones=[];
- for(const type of hidden){
-  let from=0;const pageSize=20;
-  while(true){
-   vkSyncSetStage('Löschmarkierungen prüfen: '+type+' · ab '+(from+1));
-   const {data,error}=await vkSupabase.from('app_records').select('record_type,record_id,version,deleted_at')
-    .eq('team_id',vkCurrentMembership.team_id).eq('record_type',type)
-    .not('deleted_at','is',null).order('record_id',{ascending:true}).range(from,from+pageSize-1);
-   if(error)throw new Error('Löschmarkierungen '+type+' konnten nicht geprüft werden: '+vkSyncErrorText(error));
-   const batch=data||[];tombstones.push(...batch);if(batch.length<pageSize)break;from+=pageSize;
-  }
- }
- const byKey=new Map();
- for(const row of [...allVisibleRows,...tombstones])byKey.set(String(row.record_type)+'|'+String(row.record_id),row);
- return [...byKey.values()];
+ // Im regulären inkrementellen Betrieb ausschließlich die Datensätze zu
+ // den Änderungen dieses Laufs nachladen. Keine vollständige Bereichsabfrage.
+ // Die vorhandene Hilfsfunktion löst sync_changes auf app_records IDs auf und
+ // berücksichtigt sichtbare Datensätze sowie zugängliche Löschmarkierungen.
+ return await vkGetChangedRecordRows(changes);
 }
 async function vkApplyInaccessibleTombstones(remoteRows,meta){
  const visible=new Set(vkVisibleSyncRecords().map(c=>c.type)); let changed=false;
@@ -1631,12 +1613,21 @@ async function vkRunCloudSyncOnce(manual=false){
   // Cursor nur bis zu den Änderungen vorschieben, die dieser Lauf tatsächlich
   // verarbeitet hat. Während des Syncs neu eingetroffene Änderungen bleiben
   // dadurch für den nächsten Durchlauf sichtbar.
-  if(pendingChanges.length)meta.lastChangeId=Math.max(meta.lastChangeId||0,...pendingChanges.map(x=>Number(x.id)||0));
+  // Cursor nur dann fortschreiben, wenn ALLE sichtbaren Bereiche erfolgreich
+  // verarbeitet wurden. Sonst bleiben die Änderungs-IDs für den nächsten Lauf
+  // offen, damit ein fehlgeschlagener Bereich keine Cloud-Änderungen überspringt.
+  if(!areaErrors.length && pendingChanges.length){
+   meta.lastChangeId=Math.max(meta.lastChangeId||0,...pendingChanges.map(x=>Number(x.id)||0));
+  }
   meta.initialized=true;
+  // Reconciliation erst als abgeschlossen markieren, wenn alle Bereiche fehlerfrei liefen.
+  // Bei Fehlern bleibt Version 0, sodass der vollständige Abgleich erneut versucht wird.
+  if(!areaErrors.length)meta.reconcileVersion=1;
   await vkPutSyncMeta(meta);
-  await vkSupabase.from('sync_devices').update({
+  const {error:deviceUpdateError}=await vkSupabase.from('sync_devices').update({
    last_pulled_change_id:meta.lastChangeId||0,last_seen_at:new Date().toISOString()
   }).eq('team_id',vkCurrentMembership.team_id).eq('user_id',vkCurrentUser.id).eq('device_key',vkDeviceKey());
+  if(deviceUpdateError)throw new Error('Geräte-Synchronisierungsstand konnte nicht aktualisiert werden: '+vkSyncErrorText(deviceUpdateError));
   if(areaErrors.length){
    const summary='Synchronisierung teilweise abgeschlossen · '+areaSuccesses.length+'/'+visible.length+' Bereiche erfolgreich. Fehler: '+areaErrors.join(' | ');
    vkSyncStatus(summary,true);
@@ -1652,19 +1643,35 @@ async function vkRunCloudSyncOnce(manual=false){
   if(manual)alert('Cloud-Synchronisierung fehlgeschlagen:\n'+diagnostic);
  }finally{vkCloudSyncRunning=false;}
 }
-// Single-flight-Synchronisierung: Alle Auslöser teilen sich denselben laufenden
-// Vorgang. Weitere Auslöser werden danach in einem zweiten Durchlauf abgearbeitet.
+// Single-flight-Synchronisierung: Fokus/pageshow/visibility dürfen keinen
+// unmittelbaren zweiten Voll- oder Leerlauf starten. Nur ein Realtime-/Online-
+// Hinweis während eines aktiven Laufs wird vorgemerkt; vor einem Nachlauf wird
+// geprüft, ob im Änderungsprotokoll wirklich noch neue IDs vorhanden sind.
 let vkCloudSyncPromise=null;
-function vkStartCloudSync(manual=false){
- if(vkCloudSyncPromise){vkCloudSyncAgain=true;return vkCloudSyncPromise;}
+function vkStartCloudSync(manual=false,eventHint='ordinary'){
+ if(vkCloudSyncPromise){
+  if(eventHint==='realtime'||eventHint==='online')vkCloudSyncAgain=true;
+  return vkCloudSyncPromise;
+ }
  vkCloudSyncPromise=(async()=>{
   let manualRun=manual;
   do{
    vkCloudSyncAgain=false;
    await vkRunCloudSyncOnce(manualRun);
    manualRun=false;
+   if(!vkCloudSyncAgain||!vkCurrentUser||!vkCurrentMembership||!navigator.onLine)break;
+   // Prüfe die Änderungs-ID nach dem gerade abgeschlossenen Lauf. Eventuelle
+   // doppelte Realtime-/Online-Hinweise ohne neue Daten lösen keinen Nachlauf aus.
+   try{
+    const latestMeta=await vkGetSyncMeta();
+    const stillPending=await vkReadChangeCursor(latestMeta);
+    if(!stillPending.length)break;
+   }catch(checkError){
+    console.warn('Nachlaufprüfung übersprungen; erneuter Sync erfolgt beim nächsten echten Auslöser.',checkError);
+    break;
+   }
   }while(vkCloudSyncAgain&&vkCurrentUser&&vkCurrentMembership&&navigator.onLine);
- })().finally(()=>{vkCloudSyncPromise=null;});
+ })().finally(()=>{vkCloudSyncPromise=null;vkCloudSyncAgain=false;});
  return vkCloudSyncPromise;
 }
 function vkStopCloudRealtime(){if(vkCloudRealtimeChannel&&vkSupabase){try{vkSupabase.removeChannel(vkCloudRealtimeChannel)}catch(e){console.warn('Realtime-Kanal konnte nicht geschlossen werden',e)}}vkCloudRealtimeChannel=null;vkCloudRealtimeTeamId=null;}
@@ -1674,9 +1681,9 @@ function vkConnectCloudRealtime(){if(!vkSupabase||!vkCurrentUser||!vkCurrentMemb
  // beiden Geräten identisch, obwohl das Ereignis vom jeweils anderen Gerät stammt.
  // Ein zusätzlicher Abgleich ist unkritisch; die Versions-/Konfliktprüfung bleibt aktiv.
  clearTimeout(vkCloudSyncTimer);
- vkCloudSyncTimer=setTimeout(()=>vkStartCloudSync(false),450);
+ vkCloudSyncTimer=setTimeout(()=>vkStartCloudSync(false,'realtime'),450);
  }).subscribe(status=>{if(status==='SUBSCRIBED'){vkSyncStatus('Live verbunden · Änderungen anderer Trainer werden automatisch übernommen.');}else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT'||status==='CLOSED'){vkSyncStatus('Live-Verbindung unterbrochen · Abgleich erfolgt beim Öffnen oder Zurückkehren.',true);}});}
-function vkStartCloudSyncLoop(){if(!vkCloudSyncStarted){vkCloudSyncStarted=true;window.addEventListener('online',()=>{vkConnectCloudRealtime();vkStartCloudSync(false)});window.addEventListener('offline',()=>{vkStopCloudRealtime();vkSyncStatus('Offline – Änderungen bleiben lokal gespeichert.')});document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&vkCurrentUser&&vkCurrentMembership){vkConnectCloudRealtime();vkStartCloudSync(false)}});window.addEventListener('focus',()=>{if(vkCurrentUser&&vkCurrentMembership)vkStartCloudSync(false)});window.addEventListener('pageshow',()=>{if(vkCurrentUser&&vkCurrentMembership)vkStartCloudSync(false)});}vkConnectCloudRealtime();}
+function vkStartCloudSyncLoop(){if(!vkCloudSyncStarted){vkCloudSyncStarted=true;window.addEventListener('online',()=>{vkConnectCloudRealtime();vkStartCloudSync(false,'online')});window.addEventListener('offline',()=>{vkStopCloudRealtime();vkSyncStatus('Offline – Änderungen bleiben lokal gespeichert.')});document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&vkCurrentUser&&vkCurrentMembership){vkConnectCloudRealtime();vkStartCloudSync(false)}});window.addEventListener('focus',()=>{if(vkCurrentUser&&vkCurrentMembership)vkStartCloudSync(false)});window.addEventListener('pageshow',()=>{if(vkCurrentUser&&vkCurrentMembership)vkStartCloudSync(false)});}vkConnectCloudRealtime();}
 
 async function vkRunCloudWriteReadTest(btn){
  const status=document.getElementById('vkCloudTestStatus');let created=null,softDeleted=false;
@@ -1707,7 +1714,7 @@ async function vkRunFullSyncDiagnostic(btn){
  const copy=document.getElementById('vkSyncDiagnosticCopy'),download=document.getElementById('vkSyncDiagnosticDownload');
  if(!status||!out)return;
  btn.disabled=true;btn.textContent='Prüfung läuft …';status.style.color='#ffd98a';status.textContent='Diagnose läuft: lokale Inhalte, Cloud, Rechte, Geräte und Änderungsprotokoll …';out.textContent='';
- const report={title:'Viktoria U10 – vollständige Synchronisierungsdiagnose',createdAt:new Date().toISOString(),appVersion:'index120 full visible-record reconciliation + sessions sync fix',device:{deviceKey:typeof vkDeviceKey==='function'?vkDeviceKey():null,deviceName:navigator.userAgent,online:!!navigator.onLine},authenticated:!!vkCurrentUser,teamRole:vkCurrentMembership?.role||null,cloudSyncRunning:!!vkCloudSyncRunning,realtimeConnected:!!(vkCloudRealtimeChannel&&vkCloudRealtimeTeamId===vkCurrentMembership?.team_id),lastSyncStage:vkSyncDiagnosticStage,areas:[],devices:[],globalErrors:[]};
+ const report={title:'Viktoria U10 – vollständige Synchronisierungsdiagnose',createdAt:new Date().toISOString(),appVersion:'index121 one-time full reconciliation then incremental sync + sessions sync fix',device:{deviceKey:typeof vkDeviceKey==='function'?vkDeviceKey():null,deviceName:navigator.userAgent,online:!!navigator.onLine},authenticated:!!vkCurrentUser,teamRole:vkCurrentMembership?.role||null,cloudSyncRunning:!!vkCloudSyncRunning,realtimeConnected:!!(vkCloudRealtimeChannel&&vkCloudRealtimeTeamId===vkCurrentMembership?.team_id),lastSyncStage:vkSyncDiagnosticStage,areas:[],devices:[],globalErrors:[]};
  try{
   if(!vkCurrentUser||!vkCurrentMembership||!vkSupabase)throw new Error('Nicht angemeldet oder Supabase-Konfiguration fehlt.');
   const meta=await vkGetSyncMeta();report.syncMeta={initialized:!!meta.initialized,lastChangeId:Number(meta.lastChangeId||0),recordTypesTracked:Object.keys(meta.records||{}).length};
