@@ -1383,18 +1383,18 @@ async function vkGetRemoteRecords(meta,changes){
  // So kann ein Gerät eine Soft-Delete-Markierung nicht verpassen, falls
  // ein Logeintrag wegen abweichender record_table-/record_id-Werte nicht
  // auf den app_records-Datensatz aufgelöst werden konnte.
- const changedRows=changes.length?await vkGetChangedRecordRows(changes):[];
+ // Vollständiger Abgleich sichtbarer Cloud-Datensätze ist nötig, damit Geräte
+ // fehlende Einträge nachziehen können, selbst wenn deren Änderungs-ID unter
+ // dem lokalen Cursor liegt (z.B. nach lokalem Verlust/inkompletten Baselines).
  const visible=vkVisibleSyncRecords().map(c=>c.type);
  const hidden=VK_SYNC_RECORDS.map(c=>c.type).filter(t=>!visible.includes(t));
+ const allVisibleRows=visible.length?await vkReadAllRecordRows(visible):[];
  const tombstones=[];
- for(const type of [...visible,...hidden]){
+ for(const type of hidden){
   let from=0;const pageSize=20;
   while(true){
    vkSyncSetStage('Löschmarkierungen prüfen: '+type+' · ab '+(from+1));
-   const fields=visible.includes(type)
-    ?'record_type,record_id,area_code,data,version,deleted_at,updated_at'
-    :'record_type,record_id,version,deleted_at';
-   const {data,error}=await vkSupabase.from('app_records').select(fields)
+   const {data,error}=await vkSupabase.from('app_records').select('record_type,record_id,version,deleted_at')
     .eq('team_id',vkCurrentMembership.team_id).eq('record_type',type)
     .not('deleted_at','is',null).order('record_id',{ascending:true}).range(from,from+pageSize-1);
    if(error)throw new Error('Löschmarkierungen '+type+' konnten nicht geprüft werden: '+vkSyncErrorText(error));
@@ -1402,7 +1402,7 @@ async function vkGetRemoteRecords(meta,changes){
   }
  }
  const byKey=new Map();
- for(const row of [...changedRows,...tombstones])byKey.set(String(row.record_type)+'|'+String(row.record_id),row);
+ for(const row of [...allVisibleRows,...tombstones])byKey.set(String(row.record_type)+'|'+String(row.record_id),row);
  return [...byKey.values()];
 }
 async function vkApplyInaccessibleTombstones(remoteRows,meta){
@@ -1707,7 +1707,7 @@ async function vkRunFullSyncDiagnostic(btn){
  const copy=document.getElementById('vkSyncDiagnosticCopy'),download=document.getElementById('vkSyncDiagnosticDownload');
  if(!status||!out)return;
  btn.disabled=true;btn.textContent='Prüfung läuft …';status.style.color='#ffd98a';status.textContent='Diagnose läuft: lokale Inhalte, Cloud, Rechte, Geräte und Änderungsprotokoll …';out.textContent='';
- const report={title:'Viktoria U10 – vollständige Synchronisierungsdiagnose',createdAt:new Date().toISOString(),appVersion:'index119 diagnostic + sessions sync fix',device:{deviceKey:typeof vkDeviceKey==='function'?vkDeviceKey():null,deviceName:navigator.userAgent,online:!!navigator.onLine},authenticated:!!vkCurrentUser,teamRole:vkCurrentMembership?.role||null,cloudSyncRunning:!!vkCloudSyncRunning,realtimeConnected:!!(vkCloudRealtimeChannel&&vkCloudRealtimeTeamId===vkCurrentMembership?.team_id),lastSyncStage:vkSyncDiagnosticStage,areas:[],devices:[],globalErrors:[]};
+ const report={title:'Viktoria U10 – vollständige Synchronisierungsdiagnose',createdAt:new Date().toISOString(),appVersion:'index120 full visible-record reconciliation + sessions sync fix',device:{deviceKey:typeof vkDeviceKey==='function'?vkDeviceKey():null,deviceName:navigator.userAgent,online:!!navigator.onLine},authenticated:!!vkCurrentUser,teamRole:vkCurrentMembership?.role||null,cloudSyncRunning:!!vkCloudSyncRunning,realtimeConnected:!!(vkCloudRealtimeChannel&&vkCloudRealtimeTeamId===vkCurrentMembership?.team_id),lastSyncStage:vkSyncDiagnosticStage,areas:[],devices:[],globalErrors:[]};
  try{
   if(!vkCurrentUser||!vkCurrentMembership||!vkSupabase)throw new Error('Nicht angemeldet oder Supabase-Konfiguration fehlt.');
   const meta=await vkGetSyncMeta();report.syncMeta={initialized:!!meta.initialized,lastChangeId:Number(meta.lastChangeId||0),recordTypesTracked:Object.keys(meta.records||{}).length};
