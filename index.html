@@ -960,7 +960,6 @@ function settings(){el('settings').innerHTML=`<div class="grid">${card('Datenexp
  ${card('Benutzer- und Rechteverwaltung',`<div id="vkAuthUserBar"><span id="vkAuthIdentity"></span><span id="vkAuthRole" class="pill"></span></div><p class="muted">Verwaltung des persönlichen Trainerzugangs.</p><section id="vkPasswordPanel" style="margin:12px 0;padding:14px;background:#17171d;border:1px solid #444;border-radius:12px"><h3 style="margin:0 0 8px">Passwort ändern</h3><label for="vkAccountNewPassword">Neues Passwort</label><input id="vkAccountNewPassword" type="password" autocomplete="new-password" minlength="8" style="display:block;width:100%;max-width:420px;padding:11px;background:#0d0d11;color:white;border:1px solid #555;border-radius:8px"><label for="vkAccountNewPasswordConfirm" style="display:block;margin-top:10px">Neues Passwort wiederholen</label><input id="vkAccountNewPasswordConfirm" type="password" autocomplete="new-password" minlength="8" style="display:block;width:100%;max-width:420px;padding:11px;background:#0d0d11;color:white;border:1px solid #555;border-radius:8px"><p id="vkPasswordStatus" role="status" style="color:#ffd98a;font-size:13px"></p><button type="button" onclick="vkChangeAccountPassword()">Neues Passwort speichern</button></section><button id="vkOpenAdminRights" type="button" style="display:none" onclick="vkToggleAdminRights()">Trainerrechte verwalten</button><button type="button" onclick="vkSignOut()" style="margin-left:8px">Abmelden</button><section id="vkCloudTestPanel" style="display:none;margin:14px 0;padding:14px;background:#17171d;border:1px solid #444;border-radius:12px"><h3 style="margin:0 0 8px">Supabase-Verbindungstest</h3><p class="muted">Prüft mit einem einzelnen, eigens markierten Testdatensatz, ob Schreiben, Lesen, Löschen (Soft-Delete) und das Änderungsprotokoll funktionieren. Deine App-Daten werden dabei nicht übertragen oder verändert.</p><button id="vkCloudTestButton" type="button" onclick="vkRunCloudWriteReadTest(this)">Cloud-Verbindung sicher testen</button><p id="vkCloudTestStatus" role="status" style="color:#ffd98a;font-size:13px;margin:10px 0 0"></p></section><section id="vkAdminRights"><h3 style="margin:0 0 8px">Trainerverwaltung</h3><div style="padding:12px;background:#101015;border:1px solid #444;border-radius:10px;margin:10px 0"><h4 style="margin:0 0 8px">Neuen Trainer einladen</h4><label for="vkInviteTrainerEmail">E-Mail-Adresse</label><input id="vkInviteTrainerEmail" type="email" autocomplete="email" placeholder="trainer@beispiel.de" style="display:block;width:100%;max-width:420px;padding:10px;background:#0d0d11;color:white;border:1px solid #555;border-radius:8px;margin:6px 0"><button id="vkInviteTrainerButton" type="button" onclick="vkInviteTrainer()">Trainer einladen</button><p class="muted">Neue Trainer erhalten zunächst keine Bereichsrechte. Diese vergibst du anschließend in der Rechte-Matrix.</p></div><h4>Aktive Teammitglieder</h4><div id="vkTrainerMemberList"></div><p id="vkTrainerAdminStatus" role="status" style="color:#ffd98a;font-size:13px"></p><hr style="border-color:#444;margin:16px 0"><h3 style="margin:0 0 8px">Bereichsrechte verwalten</h3><p style="color:#bbb;font-size:13px">Wähle ein Teammitglied und lege die vier Rechte je Bereich fest. Änderungen werden erst nach dem Speichern in Supabase übernommen.</p><label for="vkRightsMember">Trainerkonto</label> <select id="vkRightsMember"><option value="">Mitglieder werden geladen …</option></select><div id="vkRightsTableWrap" style="overflow-x:auto;margin-top:12px"></div><p id="vkRightsStatus" role="status" style="color:#ffd98a;font-size:13px"></p><button type="button" onclick="vkSaveMemberRights()">Berechtigungen speichern</button> <button type="button" onclick="vkToggleAdminRights(false)" style="background:#444;border-color:#666">Schließen</button></section>`,'span12')}
  ${card('Cloudflare R2 – Medienablage',`<p>Die App verwendet den zentralen Cloudflare-Worker für Bild-Uploads. Neue und bereits gespeicherte Übungsbilder werden nach der Anmeldung automatisch übertragen. Die lokalen Bildkopien bleiben vorerst als Offline- und Wiederherstellungsreserve erhalten.</p><p class="muted" style="overflow-wrap:anywhere">Worker: ${VK_R2_WORKER_URL}</p><button id="vkR2TestButton" type="button" onclick="vkR2TestConnection(this)">R2-Verbindung prüfen</button><p id="vkR2Status" role="status" style="color:#ffd98a;margin-top:10px">Worker-Adresse ist hinterlegt. Verbindung noch nicht geprüft.</p>`,'span12')}
  ${card('Cloud-Synchronisierung',`<p>Lokale Daten bleiben auf dem Gerät gespeichert. Eigene Änderungen werden automatisch übertragen. Änderungen anderer Trainer kommen live über Realtime. Beim Öffnen und Zurückkehren in die App erfolgt ein zusätzlicher Abgleich. Offline-Änderungen werden später übertragen.</p><p id="vkCloudSyncStatus" role="status" style="color:#ffd98a">Warte auf erste Synchronisierung …</p><button type="button" onclick="vkStartCloudSync(true)">Jetzt synchronisieren</button><p class="muted">Änderungen werden automatisch übernommen. Bei nahezu gleichzeitigen Speicherungen gilt die zuletzt von der Datenbank angenommene Änderung.</p>`,'span12')}
- ${card('Synchronisierungs-Diagnose · alle Bereiche',`<p>Erstellt einen technischen Prüfbericht über alle synchronisierten App-Bereiche: lokale Datensatzanzahl, Cloud-Datensatzanzahl, Löschmarkierungen, Versions-/Baseline-Status, Bereichsrechte und mögliche Abruffehler. Der Test verändert keine Trainings- oder sonstigen App-Daten.</p><button class="primary" type="button" id="vkSyncDiagnosticButton" onclick="vkRunFullSyncDiagnostic(this)">Alle Bereiche prüfen</button><button type="button" id="vkSyncDiagnosticCopy" disabled onclick="vkCopyFullSyncDiagnostic()">Bericht kopieren</button><button type="button" id="vkSyncDiagnosticDownload" disabled onclick="vkDownloadFullSyncDiagnostic()">Bericht herunterladen (JSON)</button><p id="vkSyncDiagnosticStatus" role="status" style="color:#ffd98a;margin-top:10px">Noch keine Diagnose ausgeführt.</p><pre id="vkSyncDiagnosticOutput" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;background:#101015;padding:12px;border-radius:8px;font-size:12px"></pre>`,'span12')}
  ${card('Hinweis',`<p>Die lokale Speicherung und die automatischen Backups bleiben erhalten. Die Cloud-Synchronisierung überträgt die App-Datenbereiche getrennt und verwendet Versionsprüfungen. Gleichzeitige Änderungen werden automatisch zusammengeführt; bei Änderungen am selben Feld gewinnt die zuletzt synchronisierte Änderung.</p><p>Der Verbindungstest überträgt ausschließlich einen eigens markierten Testdatensatz.</p>`,'span12')}</div>`;vkRefreshSettingsAuthUI()}
 // ---------------------------------------------------------------------------
 // Cloud-Synchronisierung – additive Ergänzung zur lokalen IndexedDB.
@@ -1601,24 +1600,16 @@ async function vkRunCloudSyncOnce(manual=false){
   vkSyncSetStage('Berechtigungen und Löschmarkierungen abgleichen');
   await vkApplyInaccessibleTombstones(remoteRows,meta);
   const visible=vkVisibleSyncRecords();
-  const areaErrors=[];
-  const areaSuccesses=[];
   vkCloudApplyingRemote=true;
   for(const c of visible){
-   vkSyncSetStage('Bereichssynchronisierung: '+c.type);
    vkSyncStatus('Synchronisiere '+c.type+' …');
-   try{
+   // Trainings werden als einzelne Datensätze synchronisiert; den dafür
+   // vorgesehenen Spezialablauf tatsächlich aufrufen (inkl. Migration des
+   // alten Sammeldatensatzes und stabiler Behandlung von Trainings-IDs).
+   if(c.type==='sessions'){
+    await vkSyncSessionsIndividually(remoteRows,meta);
+   }else{
     await vkSyncGenericType(c,remoteRows,meta);
-    areaSuccesses.push(c.type);
-   }catch(areaError){
-    const detail='Bereich '+c.type+': '+vkSyncErrorText(areaError);
-    areaErrors.push(detail);
-    console.error('Synchronisierungsfehler im Bereich; weitere Bereiche werden fortgesetzt:',c.type,areaError);
-    // Bereits erfolgreich synchronisierte Bereiche und checkpoints erhalten.
-    try{await vkPutState(state);await vkPutSyncMeta(meta);}catch(saveError){
-     areaErrors.push('Checkpoint für '+c.type+' konnte nicht gespeichert werden: '+vkSyncErrorText(saveError));
-     console.error('Checkpoint nach Bereichsfehler fehlgeschlagen',saveError);
-    }
    }
   }
   vkCloudApplyingRemote=false;
@@ -1632,13 +1623,7 @@ async function vkRunCloudSyncOnce(manual=false){
   await vkSupabase.from('sync_devices').update({
    last_pulled_change_id:meta.lastChangeId||0,last_seen_at:new Date().toISOString()
   }).eq('team_id',vkCurrentMembership.team_id).eq('user_id',vkCurrentUser.id).eq('device_key',vkDeviceKey());
-  if(areaErrors.length){
-   const summary='Synchronisierung teilweise abgeschlossen · '+areaSuccesses.length+'/'+visible.length+' Bereiche erfolgreich. Fehler: '+areaErrors.join(' | ');
-   vkSyncStatus(summary,true);
-   if(manual)alert('Synchronisierung teilweise abgeschlossen. Erfolgreiche Bereiche wurden übernommen; fehlerhafte Bereiche bleiben für einen erneuten Versuch offen.\n\n'+summary);
-  }else{
-   vkSyncStatus('Synchronisiert · '+new Date().toLocaleTimeString('de-DE'));
-  }
+  vkSyncStatus('Synchronisiert · '+new Date().toLocaleTimeString('de-DE'));
  }catch(e){
   vkCloudApplyingRemote=false;console.error('Cloud-Synchronisierung fehlgeschlagen. Letzter Schritt:',vkSyncDiagnosticStage,e);
   const elapsed=vkSyncDiagnosticStartedAt?Math.round((Date.now()-vkSyncDiagnosticStartedAt)/1000)+' s':'';
@@ -1696,38 +1681,6 @@ async function vkRunCloudWriteReadTest(btn){
   status.style.color='#ff8b8b';status.textContent='Test nicht vollständig: '+(e?.message||String(e))+(created&&!softDeleted?' · Achtung: Der Testdatensatz konnte nicht automatisch bereinigt werden.':'');
  }finally{btn.disabled=false;btn.textContent='Cloud-Verbindung sicher testen';}
 }
-let vkFullSyncDiagnosticReport=null;
-async function vkRunFullSyncDiagnostic(btn){
- const status=document.getElementById('vkSyncDiagnosticStatus'),out=document.getElementById('vkSyncDiagnosticOutput');
- const copy=document.getElementById('vkSyncDiagnosticCopy'),download=document.getElementById('vkSyncDiagnosticDownload');
- if(!status||!out)return;
- btn.disabled=true;btn.textContent='Prüfung läuft …';status.style.color='#ffd98a';status.textContent='Diagnose läuft: lokale Inhalte, Cloud, Rechte, Geräte und Änderungsprotokoll …';out.textContent='';
- const report={title:'Viktoria U10 – vollständige Synchronisierungsdiagnose',createdAt:new Date().toISOString(),appVersion:'index117 baseline',device:{deviceKey:typeof vkDeviceKey==='function'?vkDeviceKey():null,deviceName:navigator.userAgent,online:!!navigator.onLine},authenticated:!!vkCurrentUser,teamRole:vkCurrentMembership?.role||null,cloudSyncRunning:!!vkCloudSyncRunning,realtimeConnected:!!(vkCloudRealtimeChannel&&vkCloudRealtimeTeamId===vkCurrentMembership?.team_id),lastSyncStage:vkSyncDiagnosticStage,areas:[],devices:[],globalErrors:[]};
- try{
-  if(!vkCurrentUser||!vkCurrentMembership||!vkSupabase)throw new Error('Nicht angemeldet oder Supabase-Konfiguration fehlt.');
-  const meta=await vkGetSyncMeta();report.syncMeta={initialized:!!meta.initialized,lastChangeId:Number(meta.lastChangeId||0),recordTypesTracked:Object.keys(meta.records||{}).length};
-  for(const c of VK_SYNC_RECORDS){
-   const tracked=meta.records?.[c.type]?.items||{};
-   const item={recordType:c.type,area:c.area,localCount:null,cloudCount:null,cloudActiveCount:null,cloudDeletedCount:null,localIds:[],cloudActiveIds:[],cloudDeletedIds:[],localMissingInCloud:[],cloudMissingLocally:[],metadataTrackedCount:Object.keys(tracked).length,recordMetadata:[],permissions:{access:!!vkCan(c.area,'access'),create:!!vkCan(c.area,'create'),edit:!!vkCan(c.area,'edit'),delete:!!vkCan(c.area,'delete')},status:'OK',errors:[],recentChanges:[]};
-   try{const local=vkGetSyncValue(c),entries=vkSyncEntries(c,local);item.localCount=entries.length;item.localIds=entries.map(x=>String(x.id)).sort();item.recordMetadata=item.localIds.map(id=>{const m=tracked[id]||{};return {recordId:id,version:Number(m.version||0),deleted:!!m.deleted,hasBaseline:m.baseline!==undefined&&m.baseline!==null};});}catch(e){item.status='FEHLER';item.errors.push('Lokale Zählung/IDs: '+vkSyncErrorText(e));}
-   try{let from=0,total=0,active=0,deleted=0;const pageSize=100;while(true){const {data,error}=await vkSupabase.from('app_records').select('record_id,version,deleted_at').eq('team_id',vkCurrentMembership.team_id).eq('record_type',c.type).order('record_id',{ascending:true}).range(from,from+pageSize-1);if(error)throw new Error(vkSyncErrorText(error));const rows=data||[];total+=rows.length;active+=rows.filter(r=>!r.deleted_at).length;deleted+=rows.filter(r=>!!r.deleted_at).length;item.cloudActiveIds.push(...rows.filter(r=>!r.deleted_at).map(r=>String(r.record_id)));item.cloudDeletedIds.push(...rows.filter(r=>!!r.deleted_at).map(r=>String(r.record_id)));if(rows.length<pageSize)break;from+=pageSize;}item.cloudCount=total;item.cloudActiveCount=active;item.cloudDeletedCount=deleted;item.cloudActiveIds.sort();item.cloudDeletedIds.sort();}catch(e){item.status='FEHLER';item.errors.push('Cloud-Abfrage: '+vkSyncErrorText(e));}
-   if(item.localCount!==null&&item.cloudActiveCount!==null){const localSet=new Set(item.localIds),cloudSet=new Set(item.cloudActiveIds);item.localMissingInCloud=item.localIds.filter(id=>!cloudSet.has(id));item.cloudMissingLocally=item.cloudActiveIds.filter(id=>!localSet.has(id));}
-   if(item.localCount!==null&&item.cloudActiveCount!==null&&(item.localMissingInCloud.length||item.cloudMissingLocally.length||item.localCount!==item.cloudActiveCount))item.status=item.status==='FEHLER'?'FEHLER':'ABWEICHUNG';
-   if(!item.permissions.access)item.status=item.status==='FEHLER'?'FEHLER':'RECHT: kein Zugriff';
-   try{const {data,error}=await vkSupabase.from('sync_changes').select('id,record_table,record_id,record_version,operation,area_code').eq('team_id',vkCurrentMembership.team_id).eq('area_code',c.area).order('id',{ascending:false}).limit(30);if(error)throw error;item.recentChanges=(data||[]).map(x=>({id:x.id,table:x.record_table,recordId:String(x.record_id),version:x.record_version,operation:x.operation,areaCode:x.area_code}));}catch(e){item.errors.push('Bereichsänderungsprotokoll: '+vkSyncErrorText(e));if(item.status==='OK')item.status='FEHLER';}
-   report.areas.push(item);
-  }
-  try{const {data,error}=await vkSupabase.from('sync_devices').select('device_key,device_name,last_seen_at,last_pulled_change_id,user_id').eq('team_id',vkCurrentMembership.team_id).order('last_seen_at',{ascending:false}).limit(50);if(error)throw error;report.devices=(data||[]).map(d=>({deviceKey:d.device_key,deviceName:d.device_name,lastSeenAt:d.last_seen_at,lastPulledChangeId:Number(d.last_pulled_change_id||0),isThisDevice:d.device_key===report.device.deviceKey,userId:d.user_id}));}catch(e){report.devicesQueryError=vkSyncErrorText(e);}
-  try{const {count,error}=await vkSupabase.from('sync_changes').select('id',{count:'exact',head:true}).eq('team_id',vkCurrentMembership.team_id);if(error)throw error;report.changeLog={accessible:true,totalEntries:count??null,latestId:Number(meta.lastChangeId||0)};}catch(e){report.changeLog={accessible:false,error:vkSyncErrorText(e)};}
-  report.summary={areasChecked:report.areas.length,ok:report.areas.filter(a=>a.status==='OK').length,discrepancies:report.areas.filter(a=>a.status==='ABWEICHUNG').length,errors:report.areas.filter(a=>a.status==='FEHLER').length,permissionLimited:report.areas.filter(a=>String(a.status).startsWith('RECHT')).length,areasWithLocalMissingInCloud:report.areas.filter(a=>a.localMissingInCloud?.length).length,areasWithCloudMissingLocally:report.areas.filter(a=>a.cloudMissingLocally?.length).length};
- }catch(e){report.globalErrors.push(vkSyncErrorText(e));}
- vkFullSyncDiagnosticReport=report;const formatted=JSON.stringify(report,null,2);out.textContent=formatted;if(copy)copy.disabled=false;if(download)download.disabled=false;
- const hasErrors=report.globalErrors.length||report.summary?.errors||report.areas.some(a=>a.errors.length);status.style.color=hasErrors?'#ff8b8b':report.summary?.discrepancies?'#ffd98a':'#9be3ad';
- status.textContent=report.globalErrors.length?'Diagnose konnte nicht vollständig ausgeführt werden: '+report.globalErrors.join(' | '):`Prüfung abgeschlossen: ${report.summary.areasChecked} Bereiche · ${report.summary.discrepancies} Abweichungen · ${report.summary.errors} Fehler. Der Bericht enthält IDs, Geräte-Cursor und bereichsbezogene Änderungsereignisse.`;
- btn.disabled=false;btn.textContent='Alle Bereiche erneut prüfen';
-}
-async function vkCopyFullSyncDiagnostic(){if(!vkFullSyncDiagnosticReport)return;try{await navigator.clipboard.writeText(JSON.stringify(vkFullSyncDiagnosticReport,null,2));showToast('Diagnosebericht kopiert.');}catch(e){alert('Kopieren nicht möglich. Bitte Bericht manuell aus dem Textfeld kopieren.');}}
-function vkDownloadFullSyncDiagnostic(){if(!vkFullSyncDiagnosticReport)return;const blob=new Blob([JSON.stringify(vkFullSyncDiagnosticReport,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='viktoria-u10-sync-diagnose-'+new Date().toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function vkRefreshSettingsAuthUI(){const bar=document.getElementById('vkAuthUserBar'),identity=document.getElementById('vkAuthIdentity'),role=document.getElementById('vkAuthRole'),adminBtn=document.getElementById('vkOpenAdminRights'),cloudPanel=document.getElementById('vkCloudTestPanel');if(!bar)return;const signedIn=!!vkCurrentUser&&!!vkCurrentMembership;bar.style.display=signedIn?'flex':'none';if(identity)identity.textContent=vkCurrentUser?.email||'Angemeldet';if(role){role.textContent=vkCurrentMembership?.role==='admin'?'Administrator':'Trainer';role.style.display=signedIn?'inline-flex':'none'}if(adminBtn)adminBtn.style.display=vkCurrentMembership?.role==='admin'?'inline-block':'none';if(cloudPanel)cloudPanel.style.display=vkCurrentMembership?.role==='admin'?'block':'none';}
 function exportData(){let a=document.createElement('a'),b=new Blob([JSON.stringify(state,null,2)],{type:'application/json'});a.href=URL.createObjectURL(b);a.download='viktoria-u10-daten.json';a.click();URL.revokeObjectURL(a.href)}
 async function vkWaitForImportCloudSync(timeoutMs=60000){
